@@ -1,5 +1,12 @@
 package kmeans;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Direct checks for {@link SequentialKMeans}. This is Member 1's verification
  * harness, not the team's test suite. Member 4 can replace it.
@@ -34,6 +41,9 @@ public final class SequentialKMeansSelfCheck {
         testSquaredDistanceAndEveryCentroid();
         testKGreaterThanUniqueCoordinates();
         testSseMatchesFinalAssignments();
+        testPointEncapsulation();
+        testDatasetLoader();
+        testConfigurationAndSharedContract();
 
         if (failures > 0) {
             System.out.println("FAILED " + failures + " check(s)");
@@ -48,7 +58,7 @@ public final class SequentialKMeansSelfCheck {
                 {10, 10}, {10, 11}, {11, 10}, {11, 11}
         };
         double[][] start = {{0, 0}, {10, 10}};
-        SequentialKMeans.Result result = model(2, 50, 1e-9).fit(data, start);
+        KMeansResult result = model(2, 50, 1e-9).fit(points(data), centroids(start));
 
         boolean split = samePoint(result.getCentroids()[0], 0.5, 0.5)
                 && samePoint(result.getCentroids()[1], 10.5, 10.5);
@@ -61,14 +71,14 @@ public final class SequentialKMeansSelfCheck {
     }
 
     private static void testNearestCentroidAssignment() {
-        double[][] centroids = {{0, 0}, {2, 0}};
-        check(SequentialKMeans.nearestCentroid(new double[] {1, 0}, centroids) == 0,
+        Centroid[] centroids = centroids(new double[][] {{0, 0}, {2, 0}});
+        check(new Point(new double[] {1, 0}).nearestCentroid(centroids) == 0,
                 "TEST 2 equal distance uses the smaller cluster index");
-        check(SequentialKMeans.nearestCentroid(new double[] {1.6, 0}, centroids) == 1,
+        check(new Point(new double[] {1.6, 0}).nearestCentroid(centroids) == 1,
                 "TEST 2 point nearer the second centroid is assigned to it");
 
         double[][] data = {{1, 0}, {1, 0}};
-        SequentialKMeans.Result result = model(2, 1, 1e-9).fit(data, centroids);
+        KMeansResult result = model(2, 1, 1e-9).fit(points(data), centroids);
         check(result.getAssignments()[0] == 0 && result.getAssignments()[1] == 0,
                 "TEST 2 fit assigns the tied points to cluster 0");
     }
@@ -76,7 +86,7 @@ public final class SequentialKMeansSelfCheck {
     private static void testCentroidMean() {
         double[][] data = {{0, 0}, {0, 2}, {10, 0}, {10, 4}};
         double[][] start = {{0, 0}, {10, 0}};
-        SequentialKMeans.Result result = model(2, 1, 1e-12).fit(data, start);
+        KMeansResult result = model(2, 1, 1e-12).fit(points(data), centroids(start));
         check(samePoint(result.getCentroids()[0], 0, 1),
                 "TEST 3 first centroid becomes the mean (0,1)");
         check(samePoint(result.getCentroids()[1], 10, 2),
@@ -88,7 +98,7 @@ public final class SequentialKMeansSelfCheck {
 
     private static void testKEqualsOne() {
         double[][] data = {{0, 0}, {3, 0}, {0, 3}};
-        SequentialKMeans.Result result = model(1, 20, 1e-9).fit(data);
+        KMeansResult result = model(1, 20, 1e-9).fit(points(data));
         check(samePoint(result.getCentroids()[0], 1, 1), "TEST 4 K=1 centroid is the mean (1,1)");
         check(result.getAssignments()[0] == 0
                         && result.getAssignments()[1] == 0
@@ -101,7 +111,7 @@ public final class SequentialKMeansSelfCheck {
     private static void testConvergenceOnStableData() {
         double[][] data = {{0, 0}, {0, 2}, {10, 0}, {10, 2}};
         double[][] means = {{0, 1}, {10, 1}};
-        SequentialKMeans.Result result = model(2, 20, 1e-9).fit(data, means);
+        KMeansResult result = model(2, 20, 1e-9).fit(points(data), centroids(means));
         check(result.isConverged(), "TEST 5 already-stable data converges");
         check(result.getIterations() == 1, "TEST 5 stops on the first cycle, got " + result.getIterations());
         check(samePoint(result.getCentroids()[0], 0, 1)
@@ -112,14 +122,14 @@ public final class SequentialKMeansSelfCheck {
     private static void testMaximumIterationStop() {
         double[][] data = {{0, 0}, {10, 0}, {0, 10}, {10, 10}};
         double[][] start = {{0, 0}, {10, 0}};
-        SequentialKMeans.Result limited = model(2, 1, 1e-9).fit(data, start);
+        KMeansResult limited = model(2, 1, 1e-9).fit(points(data), centroids(start));
         check(!limited.isConverged(), "TEST 6 one iteration is not convergence");
         check(limited.getIterations() == 1, "TEST 6 iterations executed is 1");
         check(samePoint(limited.getCentroids()[0], 0, 5)
                         && samePoint(limited.getCentroids()[1], 10, 5),
                 "TEST 6 centroids moved to (0,5) and (10,5)");
 
-        SequentialKMeans.Result full = model(2, 20, 1e-9).fit(data, start);
+        KMeansResult full = model(2, 20, 1e-9).fit(points(data), centroids(start));
         check(full.isConverged(), "TEST 6 the same start converges when more iterations are allowed");
         check(full.getIterations() == 2, "TEST 6 stable assignments occur on cycle 2, got "
                 + full.getIterations());
@@ -128,7 +138,7 @@ public final class SequentialKMeansSelfCheck {
     private static void testEmptyCluster() {
         double[][] data = {{0, 0}, {0, 2}, {10, 0}, {10, 2}};
         double[][] start = {{0, 1}, {5, 5}, {10, 1}};
-        SequentialKMeans.Result result = model(3, 5, 1e-9).fit(data, start);
+        KMeansResult result = model(3, 5, 1e-9).fit(points(data), centroids(start));
         check(result.getEmptyClusterUpdates() >= 1, "TEST 7 empty-cluster rule ran");
         check(samePoint(result.getCentroids()[1], 5, 5),
                 "TEST 7 empty centroid stays at (5,5)");
@@ -148,15 +158,15 @@ public final class SequentialKMeansSelfCheck {
     private static void testDuplicatePoints() {
         double[][] data = {{1, 1}, {1, 1}, {5, 5}, {5, 5}};
         double[][] start = {{1, 1}, {5, 5}};
-        SequentialKMeans.Result result = model(2, 10, 1e-9).fit(data, start);
+        KMeansResult result = model(2, 10, 1e-9).fit(points(data), centroids(start));
         check(result.getSse() == 0.0, "TEST 8 duplicate pairs have SSE 0");
         check(result.getAssignments()[0] == 0 && result.getAssignments()[1] == 0
                         && result.getAssignments()[2] == 1 && result.getAssignments()[3] == 1,
                 "TEST 8 identical points share a cluster");
 
-        SequentialKMeans.Result extra = model(3, 5, 1e-9).fit(data, new double[][] {
+        KMeansResult extra = model(3, 5, 1e-9).fit(points(data), centroids(new double[][] {
                 {1, 1}, {5, 5}, {9, 9}
-        });
+        }));
         check(extra.getEmptyClusterUpdates() >= 1,
                 "TEST 8 K greater than the number of distinct coordinates keeps an empty cluster");
         check(finiteResult(extra), "TEST 8 duplicate run stays finite");
@@ -169,7 +179,7 @@ public final class SequentialKMeansSelfCheck {
                 IllegalArgumentException.class,
                 new Runnable() {
                     public void run() {
-                        model(3, 10, 1e-6).fit(data);
+                        model(3, 10, 1e-6).fit(points(data));
                     }
                 },
                 "TEST 9 K greater than the number of points is rejected");
@@ -191,7 +201,7 @@ public final class SequentialKMeansSelfCheck {
     private static void testEmptyDataset() {
         expect(IllegalArgumentException.class, new Runnable() {
             public void run() {
-                model(1, 10, 1e-6).fit(new double[0][]);
+                model(1, 10, 1e-6).fit(points(new double[0][]));
             }
         }, "TEST 11 empty dataset is rejected");
     }
@@ -204,7 +214,7 @@ public final class SequentialKMeansSelfCheck {
         }, "TEST 12 null dataset is rejected");
         expect(NullPointerException.class, new Runnable() {
             public void run() {
-                model(1, 10, 1e-6).fit(new double[][] {null});
+                model(1, 10, 1e-6).fit(points(new double[][] {null}));
             }
         }, "TEST 12 null point is rejected");
     }
@@ -212,17 +222,17 @@ public final class SequentialKMeansSelfCheck {
     private static void testInvalidDimensions() {
         expect(IllegalArgumentException.class, new Runnable() {
             public void run() {
-                model(1, 10, 1e-6).fit(new double[][] {{0, 0}, {1}});
+                model(1, 10, 1e-6).fit(points(new double[][] {{0, 0}, {1}}));
             }
         }, "TEST 13 mismatched point dimensions are rejected");
         expect(IllegalArgumentException.class, new Runnable() {
             public void run() {
-                model(1, 10, 1e-6).fit(new double[][] {new double[0]});
+                model(1, 10, 1e-6).fit(points(new double[][] {new double[0]}));
             }
         }, "TEST 13 zero-dimension points are rejected");
         double[][] data = {{0, 0, 0}, {1, 1, 1}};
-        SequentialKMeans.Result result = model(1, 10, 1e-9).fit(data);
-        check(result.getCentroids()[0].length == 3, "TEST 13 three-dimensional data is accepted");
+        KMeansResult result = model(1, 10, 1e-9).fit(points(data));
+        check(result.getCentroids()[0].getDimensions() == 3, "TEST 13 three-dimensional data is accepted");
         check(samePoint3(result.getCentroids()[0], 0.5, 0.5, 0.5),
                 "TEST 13 3D centroid is the coordinate-wise mean");
     }
@@ -233,25 +243,25 @@ public final class SequentialKMeansSelfCheck {
             data[i][0] = i;
             data[i][1] = i * 2;
         }
-        double[][] first = model(3, 10, 1e-6, 42L).initialCentroids(data);
-        double[][] second = model(3, 10, 1e-6, 42L).initialCentroids(data);
-        check(sameMatrix(first, second), "TEST 14 same seed reproduces the initial centroids");
+        Centroid[] first = model(3, 10, 1e-6, 42L).initialCentroids(points(data));
+        Centroid[] second = model(3, 10, 1e-6, 42L).initialCentroids(points(data));
+        check(sameCentroids(first, second), "TEST 14 same seed reproduces the initial centroids");
 
         boolean rowsComeFromData = true;
         for (int c = 0; c < first.length; c++) {
-            if (!rowInData(first[c], data)) {
+            if (!rowInData(first[c].copyCoordinates(), data)) {
                 rowsComeFromData = false;
             }
         }
         check(rowsComeFromData, "TEST 14 each initial centroid is a dataset row");
-        check(distinctRows(first), "TEST 14 initial centroids use distinct row indices");
+        check(distinctRows(coordinatesOf(first)), "TEST 14 initial centroids use distinct row indices");
 
-        double[][] otherSeed = model(3, 10, 1e-6, 99L).initialCentroids(data);
-        check(!sameMatrix(first, otherSeed), "TEST 14 a different seed changes the sample");
+        Centroid[] otherSeed = model(3, 10, 1e-6, 99L).initialCentroids(points(data));
+        check(!sameCentroids(first, otherSeed), "TEST 14 a different seed changes the sample");
 
-        SequentialKMeans.Result fromSeed = model(3, 10, 1e-6, 42L).fit(data);
-        SequentialKMeans.Result fromExplicit = model(3, 10, 1e-6, 99L).fit(data, first);
-        check(sameMatrix(fromSeed.getCentroids(), fromExplicit.getCentroids())
+        KMeansResult fromSeed = model(3, 10, 1e-6, 42L).fit(points(data));
+        KMeansResult fromExplicit = model(3, 10, 1e-6, 99L).fit(points(data), first);
+        check(sameCentroids(fromSeed.getCentroids(), fromExplicit.getCentroids())
                         && sameAssignments(fromSeed.getAssignments(), fromExplicit.getAssignments()),
                 "TEST 14 fit(data, initialCentroids) matches the seeded run");
     }
@@ -261,7 +271,7 @@ public final class SequentialKMeansSelfCheck {
                 {0, 0}, {0, 1}, {1, 0}, {1, 1},
                 {10, 10}, {10, 11}, {11, 10}, {11, 11}
         };
-        SequentialKMeans.Result result = model(2, 50, 1e-9, 7L).fit(data);
+        KMeansResult result = model(2, 50, 1e-9, 7L).fit(points(data));
         check(finiteResult(result), "TEST 15 centroids and SSE are finite");
         check(result.getAssignments().length == data.length, "TEST 15 one assignment per point");
         for (int assignment : result.getAssignments()) {
@@ -304,11 +314,11 @@ public final class SequentialKMeansSelfCheck {
     private static void testClosingAssignmentMatchesFinalCentroids() {
         double[][] data = {{0}, {1}, {10}};
         double[][] start = {{0}, {1}};
-        SequentialKMeans.Result result = model(2, 1, 1e-12).fit(data, start);
+        KMeansResult result = model(2, 1, 1e-12).fit(points(data), centroids(start));
         check(!result.isConverged(), "closing assign: iteration limit still reported");
         check(result.getIterations() == 1, "closing assign: one update cycle");
-        check(Math.abs(result.getCentroids()[0][0] - 0.0) < 1e-12
-                        && Math.abs(result.getCentroids()[1][0] - 5.5) < 1e-12,
+        check(Math.abs(result.getCentroids()[0].getCoordinate(0) - 0.0) < 1e-12
+                        && Math.abs(result.getCentroids()[1].getCoordinate(0) - 5.5) < 1e-12,
                 "closing assign: centroids stay the means of the pre-close partition, (0) and (5.5)");
         check(result.getAssignments()[0] == 0
                         && result.getAssignments()[1] == 0
@@ -323,11 +333,11 @@ public final class SequentialKMeansSelfCheck {
     private static void testToleranceBoundary() {
         double[][] data = {{0, 0}, {10, 0}, {0, 10}, {10, 10}};
         double[][] start = {{0, 0}, {10, 0}};
-        SequentialKMeans.Result loose = model(2, 10, 5.0 + 1e-9).fit(data, start);
+        KMeansResult loose = model(2, 10, 5.0 + 1e-9).fit(points(data), centroids(start));
         check(loose.isConverged() && loose.getIterations() == 1,
                 "movement 5 is below tolerance 5+1e-9, stop after cycle 1, got iterations "
                         + loose.getIterations() + " converged=" + loose.isConverged());
-        SequentialKMeans.Result tight = model(2, 10, 5.0).fit(data, start);
+        KMeansResult tight = model(2, 10, 5.0).fit(points(data), centroids(start));
         check(tight.isConverged() && tight.getIterations() == 2,
                 "movement 5 is not below tolerance 5, stop on stable assignments at cycle 2, got "
                         + tight.getIterations());
@@ -335,16 +345,16 @@ public final class SequentialKMeansSelfCheck {
     }
 
     private static void testSquaredDistanceAndEveryCentroid() {
-        double distance = SequentialKMeans.squaredEuclidean(new double[] {1, 2}, new double[] {4, 6});
+        double distance = new Point(new double[] {1, 2}).squaredDistanceTo(new Point(new double[] {4, 6}));
         check(Math.abs(distance - 25.0) < 1e-12, "squared Euclidean (1,2) to (4,6) is 25");
-        double[][] centroids = {{0, 0}, {0, 10}, {5, 0}};
-        int nearest = SequentialKMeans.nearestCentroid(new double[] {4, 0}, centroids);
+        Centroid[] centroids = centroids(new double[][] {{0, 0}, {0, 10}, {5, 0}});
+        int nearest = new Point(new double[] {4, 0}).nearestCentroid(centroids);
         check(nearest == 2, "nearest search inspects later centroids, got " + nearest);
     }
 
     private static void testKGreaterThanUniqueCoordinates() {
         double[][] data = {{4, 4}, {4, 4}, {4, 4}, {4, 4}, {4, 4}};
-        SequentialKMeans.Result result = model(3, 5, 1e-9, 3L).fit(data);
+        KMeansResult result = model(3, 5, 1e-9, 3L).fit(points(data));
         check(result.getCentroids().length == 3, "K above the unique-coordinate count still returns K centroids");
         check(result.getEmptyClusterUpdates() >= 1, "ties leave clusters empty and the old centroid is kept");
         check(finiteResult(result), "identical coordinates stay finite");
@@ -363,12 +373,13 @@ public final class SequentialKMeansSelfCheck {
                 {0, 0}, {0, 1}, {1, 0}, {1, 1},
                 {10, 10}, {10, 11}, {11, 10}, {11, 11}
         };
-        SequentialKMeans.Result result = model(2, 50, 1e-9, 7L).fit(data);
+        KMeansResult result = model(2, 50, 1e-9, 7L).fit(points(data));
         double recomputed = 0.0;
         int[] labels = result.getAssignments();
-        double[][] centroids = result.getCentroids();
-        for (int i = 0; i < data.length; i++) {
-            recomputed += SequentialKMeans.squaredEuclidean(data[i], centroids[labels[i]]);
+        Centroid[] centroids = result.getCentroids();
+        Point[] observed = points(data);
+        for (int i = 0; i < observed.length; i++) {
+            recomputed += observed[i].squaredDistanceTo(centroids[labels[i]].asPoint());
         }
         check(Math.abs(recomputed - result.getSse()) < 1e-9,
                 "SSE equals the sum of squared distances to the assigned final centroids");
@@ -380,12 +391,12 @@ public final class SequentialKMeansSelfCheck {
     private static void testNonFiniteCoordinates() {
         expect(IllegalArgumentException.class, new Runnable() {
             public void run() {
-                model(1, 5, 1e-6).fit(new double[][] {{0, Double.NaN}});
+                model(1, 5, 1e-6).fit(points(new double[][] {{0, Double.NaN}}));
             }
         }, "NaN coordinate is rejected");
         expect(IllegalArgumentException.class, new Runnable() {
             public void run() {
-                model(1, 5, 1e-6).fit(new double[][] {{Double.POSITIVE_INFINITY, 1}});
+                model(1, 5, 1e-6).fit(points(new double[][] {{Double.POSITIVE_INFINITY, 1}}));
             }
         }, "infinite coordinate is rejected");
     }
@@ -395,7 +406,28 @@ public final class SequentialKMeansSelfCheck {
     }
 
     private static SequentialKMeans model(int k, int maxIterations, double tolerance, long seed) {
-        return new SequentialKMeans(k, maxIterations, tolerance, seed);
+        return new SequentialKMeans(new KMeansConfig(k, maxIterations, tolerance, seed));
+    }
+
+    private static Point[] points(double[][] data) {
+        if (data == null) {
+            return null;
+        }
+        Point[] converted = new Point[data.length];
+        for (int i = 0; i < data.length; i++) {
+            if (data[i] != null) {
+                converted[i] = new Point(data[i]);
+            }
+        }
+        return converted;
+    }
+
+    private static Centroid[] centroids(double[][] rows) {
+        Centroid[] converted = new Centroid[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            converted[i] = new Centroid(rows[i]);
+        }
+        return converted;
     }
 
     private static void check(boolean condition, String message) {
@@ -417,10 +449,18 @@ public final class SequentialKMeansSelfCheck {
         }
     }
 
+    private static boolean samePoint(Centroid centroid, double x, double y) {
+        return samePoint(centroid.copyCoordinates(), x, y);
+    }
+
     private static boolean samePoint(double[] point, double x, double y) {
         return point.length == 2
                 && Math.abs(point[0] - x) < 1e-9
                 && Math.abs(point[1] - y) < 1e-9;
+    }
+
+    private static boolean samePoint3(Centroid centroid, double x, double y, double z) {
+        return samePoint3(centroid.copyCoordinates(), x, y, z);
     }
 
     private static boolean samePoint3(double[] point, double x, double y, double z) {
@@ -428,6 +468,30 @@ public final class SequentialKMeansSelfCheck {
                 && Math.abs(point[0] - x) < 1e-9
                 && Math.abs(point[1] - y) < 1e-9
                 && Math.abs(point[2] - z) < 1e-9;
+    }
+
+    private static boolean sameCentroids(Centroid[] a, Centroid[] b) {
+        if (a.length != b.length) {
+            return false;
+        }
+        for (int i = 0; i < a.length; i++) {
+            if (!sameMatrix(a[i].copyCoordinates(), b[i].copyCoordinates())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameMatrix(double[] a, double[] b) {
+        if (a.length != b.length) {
+            return false;
+        }
+        for (int i = 0; i < a.length; i++) {
+            if (Double.compare(a[i], b[i]) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean sameMatrix(double[][] a, double[][] b) {
@@ -505,9 +569,9 @@ public final class SequentialKMeansSelfCheck {
         return counts;
     }
 
-    private static boolean labelsMatchNearest(double[][] data, SequentialKMeans.Result result) {
+    private static boolean labelsMatchNearest(double[][] data, KMeansResult result) {
         for (int i = 0; i < data.length; i++) {
-            int nearest = SequentialKMeans.nearestCentroid(data[i], result.getCentroids());
+            int nearest = new Point(data[i]).nearestCentroid(result.getCentroids());
             if (nearest != result.getAssignments()[i]) {
                 return false;
             }
@@ -515,7 +579,7 @@ public final class SequentialKMeansSelfCheck {
         return result.getAssignments().length == data.length;
     }
 
-    private static boolean meansMatchAssignments(double[][] data, SequentialKMeans.Result result) {
+    private static boolean meansMatchAssignments(double[][] data, KMeansResult result) {
         int k = result.getCentroids().length;
         int dimensions = data[0].length;
         double[][] sums = new double[k][dimensions];
@@ -534,7 +598,7 @@ public final class SequentialKMeansSelfCheck {
             }
             for (int d = 0; d < dimensions; d++) {
                 double mean = sums[c][d] / counts[c];
-                if (Math.abs(mean - result.getCentroids()[c][d]) > 1e-9) {
+                if (Math.abs(mean - result.getCentroids()[c].getCoordinate(d)) > 1e-9) {
                     return false;
                 }
             }
@@ -542,18 +606,124 @@ public final class SequentialKMeansSelfCheck {
         return true;
     }
 
-    private static boolean finiteResult(SequentialKMeans.Result result) {
+    private static boolean finiteResult(KMeansResult result) {
         if (Double.isNaN(result.getSse()) || Double.isInfinite(result.getSse())) {
             return false;
         }
-        double[][] centroids = result.getCentroids();
+        Centroid[] centroids = result.getCentroids();
         for (int c = 0; c < centroids.length; c++) {
-            for (int d = 0; d < centroids[c].length; d++) {
-                if (Double.isNaN(centroids[c][d]) || Double.isInfinite(centroids[c][d])) {
+            for (int d = 0; d < centroids[c].getDimensions(); d++) {
+                double coordinate = centroids[c].getCoordinate(d);
+                if (Double.isNaN(coordinate) || Double.isInfinite(coordinate)) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    private static double[][] coordinatesOf(Centroid[] centroids) {
+        double[][] coordinates = new double[centroids.length][];
+        for (int i = 0; i < centroids.length; i++) {
+            coordinates[i] = centroids[i].copyCoordinates();
+        }
+        return coordinates;
+    }
+
+    private static void testPointEncapsulation() {
+        double[] original = {1, 2};
+        Point point = new Point(original);
+        original[0] = 99;
+        check(point.getCoordinate(0) == 1.0, "changing the input array does not change the point");
+        point.copyCoordinates()[1] = 99;
+        check(point.getCoordinate(1) == 2.0, "changing a copied array does not change the point");
+        Cluster cluster = new Cluster(0, new Centroid(new double[] {0, 0}));
+        Cluster.Recalculation update = cluster.recalculate(
+                points(new double[][] {{2, 4}, {4, 6}}),
+                new int[] {0, 0});
+        check(Math.abs(update.getCentroid().getCoordinate(0) - 3.0) < 1e-12
+                        && Math.abs(update.getCentroid().getCoordinate(1) - 5.0) < 1e-12,
+                "cluster update returns the coordinate-wise mean");
+        check(cluster.members(points(new double[][] {{2, 4}, {8, 8}}), new int[] {0, 1}).size() == 1,
+                "cluster membership is derived from the assignment array");
+    }
+
+    private static void testDatasetLoader() {
+        File csv = null;
+        File header = null;
+        File broken = null;
+        try {
+            csv = File.createTempFile("kmeans-points", ".csv");
+            write(csv, "0,0\n0,1\n1,0\n");
+            Point[] loaded = new DatasetLoader().load(csv);
+            check(loaded.length == 3 && loaded[1].getCoordinate(1) == 1.0,
+                    "dataset loader reads comma-separated numeric rows");
+
+            header = File.createTempFile("kmeans-header", ".csv");
+            write(header, "x;y\n4;5\n");
+            Point[] withHeader = new DatasetLoader().load(header);
+            check(withHeader.length == 1 && withHeader[0].getCoordinate(0) == 4.0,
+                    "dataset loader skips a non-numeric header and accepts semicolons");
+
+            broken = File.createTempFile("kmeans-broken", ".csv");
+            write(broken, "1,2\n3\n");
+            try {
+                new DatasetLoader().load(broken);
+                check(false, "dataset loader rejects inconsistent dimensions");
+            } catch (IllegalArgumentException ex) {
+                check(ex.getMessage().indexOf("dimension") >= 0,
+                        "dataset loader reports inconsistent dimensions");
+            }
+            try {
+                new DatasetLoader().load(new File(broken.getParentFile(), "missing-kmeans-file.csv"));
+                check(false, "dataset loader rejects a missing file");
+            } catch (IOException ex) {
+                check(true, "dataset loader reports a missing file");
+            }
+        } catch (IOException ex) {
+            check(false, "dataset loader checks could not be prepared: " + ex.getMessage());
+        } finally {
+            if (csv != null) {
+                csv.delete();
+            }
+            if (header != null) {
+                header.delete();
+            }
+            if (broken != null) {
+                broken.delete();
+            }
+        }
+    }
+
+    private static void testConfigurationAndSharedContract() {
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansConfig(1, 5, 1e-6, 1L, 0);
+            }
+        }, "parallel threshold below 1 is rejected");
+
+        double[][] data = {{0, 0}, {0, 1}, {1, 0}, {1, 1}, {10, 10}, {10, 11}, {11, 10}, {11, 11}};
+        KMeans first = new SequentialKMeans(new KMeansConfig(2, 30, 1e-9, 7L, 10));
+        KMeans second = new SequentialKMeans(new KMeansConfig(2, 30, 1e-9, 7L, 5000));
+        KMeansResult a = first.fit(points(data));
+        KMeansResult b = second.fit(points(data));
+        check(first.getConfig().getParallelThreshold() == 10
+                        && second.getConfig().getParallelThreshold() == 5000,
+                "the parallel threshold is stored for Member 2");
+        check(sameCentroids(a.getCentroids(), b.getCentroids())
+                        && sameAssignments(a.getAssignments(), b.getAssignments()),
+                "the sequential algorithm ignores the parallel threshold");
+        check(a.getIterations() >= 1 && a.getAssignments().length == data.length,
+                "the shared KMeans contract returns labels for every point");
+    }
+
+    private static void write(File file, String contents) throws IOException {
+        PrintWriter writer = new PrintWriter(
+                new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8));
+        try {
+            writer.print(contents);
+        } finally {
+            writer.close();
+        }
     }
 }
