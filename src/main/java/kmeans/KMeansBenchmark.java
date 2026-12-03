@@ -1,21 +1,20 @@
 
 package kmeans;
 
+import java.util.Locale;
 import java.util.Random;
 
 public final class KMeansBenchmark {
 
-    private static final int[] DATASET_SIZES = {1000, 5000, 10000};
+    private static final int[] SIZES = {1000, 5000, 10000};
     private static final int[] K_VALUES = {2, 4};
     private static final int REPEATS = 3;
 
     public static void main(String[] args) {
 
-        System.out.println(
-            "N,K,Sequential_ms,Parallel_ms,Speedup,Sequential_ms_per_iteration,Parallel_ms_per_iteration,SSE"
-        );
+        System.out.println("N,K,Sequential(ms),Parallel(ms),Speedup,SSE");
 
-        for (int size : DATASET_SIZES) {
+        for (int size : SIZES) {
 
             Point[] data = generateDataset(size);
 
@@ -34,12 +33,12 @@ public final class KMeansBenchmark {
                 Centroid[] initial =
                     sequential.initialCentroids(data);
 
-                // Warm up both algorithms
+                // Warm-up
                 sequential.fit(data, initial);
                 parallel.fit(data, initial);
 
-                long seqTime = 0;
-                long parTime = 0;
+                long sequentialTime = 0;
+                long parallelTime = 0;
 
                 KMeansResult seqResult = null;
                 KMeansResult parResult = null;
@@ -47,46 +46,49 @@ public final class KMeansBenchmark {
                 for (int r = 0; r < REPEATS; r++) {
 
                     long start = System.nanoTime();
+
                     seqResult = sequential.fit(data, initial);
-                    seqTime += System.nanoTime() - start;
+
+                    sequentialTime += System.nanoTime() - start;
 
                     start = System.nanoTime();
+
                     parResult = parallel.fit(data, initial);
-                    parTime += System.nanoTime() - start;
+
+                    parallelTime += System.nanoTime() - start;
                 }
 
                 if (!sameAssignments(
                     seqResult.getAssignments(),
                     parResult.getAssignments())) {
+
                     throw new IllegalStateException(
-                        "Assignments do not match"
+                        "Sequential and Parallel assignments differ!"
                     );
                 }
 
                 if (Math.abs(
                     seqResult.getSse() - parResult.getSse()
                 ) > 1e-8) {
+
                     throw new IllegalStateException(
-                        "SSE values do not match"
+                        "SSE results differ!"
                     );
                 }
 
                 double seqMs =
-                    seqTime / 1_000_000.0 / REPEATS;
+                    sequentialTime / 1_000_000.0 / REPEATS;
 
                 double parMs =
-                    parTime / 1_000_000.0 / REPEATS;
+                    parallelTime / 1_000_000.0 / REPEATS;
 
                 double speedup = seqMs / parMs;
 
                 System.out.printf(
-                    java.util.Locale.US,
-                    "%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.6f%n",
-                    size, k,
-                    seqMs, parMs, speedup,
-                    seqMs / seqResult.getIterations(),
-                    parMs / parResult.getIterations(),
-                    seqResult.getSse()
+                    Locale.US,
+                    "%d,%d,%.3f,%.3f,%.3f,%.6f%n",
+                    size, k, seqMs, parMs,
+                    speedup, seqResult.getSse()
                 );
             }
         }
@@ -106,11 +108,8 @@ public final class KMeansBenchmark {
 
             double[] center = centers[i % centers.length];
 
-            double x = center[0] +
-                random.nextGaussian() * 8;
-
-            double y = center[1] +
-                random.nextGaussian() * 8;
+            double x = center[0] + random.nextGaussian() * 8;
+            double y = center[1] + random.nextGaussian() * 8;
 
             data[i] = new Point(new double[]{x, y});
         }
@@ -134,4 +133,3 @@ public final class KMeansBenchmark {
         return true;
     }
 }
-
