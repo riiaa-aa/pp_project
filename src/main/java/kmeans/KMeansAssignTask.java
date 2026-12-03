@@ -105,19 +105,19 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
         }
 
        
-       void combine(PartialResult other) {
+    void combine(PartialResult other) {
 
-        for (int c = 0; c < counts.length; c++) {
+    for (int c = 0; c < counts.length; c++) {
 
-            counts[c] += other.counts[c];
+        counts[c] += other.counts[c];
 
-            for (int d = 0; d < sums[c].length; d++) {
-                sums[c][d] += other.sums[c][d];
-            }
+        for (int d = 0; d < sums[c].length; d++) {
+            sums[c][d] += other.sums[c][d];
         }
+    }
 
-        assignmentChanged =
-                assignmentChanged || other.assignmentChanged;
-    }
-    }
+    assignmentChanged =
+            assignmentChanged || other.assignmentChanged;
+}
+}
 }
