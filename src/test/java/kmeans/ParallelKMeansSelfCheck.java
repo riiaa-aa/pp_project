@@ -33,6 +33,10 @@ public class ParallelKMeansSelfCheck {
         testHighDimensionalEquivalence();
         testLargeCoordinatesAndSumOverflow();
         testConcurrentFitsAndActiveCloseLifecycle();
+        testFinalAssignmentAndSseAfterLastUpdate();
+        testMultipleThresholdsLargeAndHighDim();
+        testEdgeCasesFinalSseAcrossThresholds();
+        testTieBreakingAndFlatSumsIndexing();
 
         System.out.println("\n==============================");
         System.out.println("PASSED: " + passed);
@@ -742,6 +746,258 @@ public class ParallelKMeansSelfCheck {
             && activeResult[0].getAssignments().length == largeData.length
             && postCloseRejected,
             "close() during active parallelAssign() lets in-flight fit finish before rejecting subsequent calls"
+        );
+    }
+
+    private static void testFinalAssignmentAndSseAfterLastUpdate() {
+        Point[] tolData = points(new double[][] {{0, 0}, {2, 0}, {10, 0}});
+        Centroid[] tolStart = {
+            new Centroid(new double[] {0, 0}),
+            new Centroid(new double[] {2, 0})
+        };
+        KMeansConfig tolConfig = new KMeansConfig(2, 10, 4.6, 1L, 1);
+        KMeansResult seqTol = new SequentialKMeans(tolConfig).fit(tolData, tolStart);
+        KMeansResult parTol = new ParallelKMeans(tolConfig).fit(tolData, tolStart);
+
+        check(
+            parTol.isConverged()
+            && parTol.getIterations() == 1
+            && sameAssignments(parTol.getAssignments(), new int[] {0, 0, 1})
+            && sameAssignments(seqTol.getAssignments(), parTol.getAssignments())
+            && sameCentroids(seqTol.getCentroids(), parTol.getCentroids())
+            && Math.abs(parTol.getSse() - 20.0) < 1e-9
+            && Math.abs(seqTol.getSse() - parTol.getSse()) < 1e-9,
+            "Tolerance-stopped final assignment updates shifted label and computes exact SSE 20.0"
+        );
+
+        Point[] multiData = points(new double[][] {
+            {0, 0}, {1, 0}, {2, 0}, {10, 0}, {11, 0}
+        });
+        Centroid[] multiStart = {
+            new Centroid(new double[] {0, 0}),
+            new Centroid(new double[] {1, 0})
+        };
+        KMeansConfig maxIterConfig = new KMeansConfig(2, 1, 1e-12, 1L, 1);
+        KMeansResult seqMulti = new SequentialKMeans(maxIterConfig).fit(multiData, multiStart);
+        KMeansResult parMulti = new ParallelKMeans(maxIterConfig).fit(multiData, multiStart);
+
+        check(
+            !parMulti.isConverged()
+            && parMulti.getIterations() == 1
+            && sameAssignments(parMulti.getAssignments(), new int[] {0, 0, 0, 1, 1})
+            && sameAssignments(seqMulti.getAssignments(), parMulti.getAssignments())
+            && sameCentroids(seqMulti.getCentroids(), parMulti.getCentroids())
+            && Math.abs(parMulti.getSse() - 46.0) < 1e-9
+            && Math.abs(seqMulti.getSse() - parMulti.getSse()) < 1e-9,
+            "maxIterations=1 closing pass reassigns multiple shifted points and matches sequential SSE 46.0"
+        );
+    }
+
+    private static void testMultipleThresholdsLargeAndHighDim() {
+        int[] thresholds = {1, 2, 1000};
+
+        double[][] largeValues = new double[12_000][2];
+        for (int i = 0; i < largeValues.length; i++) {
+            int group = i % 4;
+            double cx = (group % 2) * 100.0;
+            double cy = (group / 2) * 100.0;
+            largeValues[i][0] = cx + (i % 13) - 6.0;
+            largeValues[i][1] = cy + ((i / 4) % 11) - 5.0;
+        }
+        Point[] largeData = points(largeValues);
+        KMeansConfig largeBase = new KMeansConfig(4, 30, 1e-9, 21L, 1000);
+        KMeansResult seqLarge = new SequentialKMeans(largeBase).fit(largeData);
+
+        boolean largeAllMatch = true;
+        for (int threshold : thresholds) {
+            KMeansConfig cfg = new KMeansConfig(4, 30, 1e-9, 21L, threshold);
+            try (ParallelKMeans parRunner = new ParallelKMeans(cfg)) {
+                KMeansResult parLarge = parRunner.fit(largeData);
+                double tol = Math.max(1e-8, 1e-10 * Math.max(seqLarge.getSse(), parLarge.getSse()));
+                if (!sameAssignments(seqLarge.getAssignments(), parLarge.getAssignments())
+                        || !sameCentroids(seqLarge.getCentroids(), parLarge.getCentroids())
+                        || Math.abs(seqLarge.getSse() - parLarge.getSse()) > tol) {
+                    largeAllMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            largeAllMatch,
+            "12,000-point dataset matches Sequential assignments, centroids, and SSE for thresholds 1, 2, 1000"
+        );
+
+        double[][] highDimValues = new double[600][6];
+        for (int i = 0; i < highDimValues.length; i++) {
+            int group = i % 4;
+            for (int d = 0; d < 6; d++) {
+                highDimValues[i][d] = group * 30.0 + ((i + d) % 7) * 0.5;
+            }
+        }
+        Point[] highDimData = points(highDimValues);
+        KMeansConfig highBase = new KMeansConfig(4, 40, 1e-9, 17L, 1000);
+        KMeansResult seqHigh = new SequentialKMeans(highBase).fit(highDimData);
+
+        boolean highAllMatch = true;
+        for (int threshold : thresholds) {
+            KMeansConfig cfg = new KMeansConfig(4, 40, 1e-9, 17L, threshold);
+            try (ParallelKMeans parRunner = new ParallelKMeans(cfg)) {
+                KMeansResult parHigh = parRunner.fit(highDimData);
+                double tol = Math.max(1e-8, 1e-10 * Math.max(seqHigh.getSse(), parHigh.getSse()));
+                if (!sameAssignments(seqHigh.getAssignments(), parHigh.getAssignments())
+                        || !sameCentroids(seqHigh.getCentroids(), parHigh.getCentroids())
+                        || Math.abs(seqHigh.getSse() - parHigh.getSse()) > tol) {
+                    highAllMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            highAllMatch,
+            "600-point 6D dataset matches Sequential assignments, centroids, and SSE for thresholds 1, 2, 1000"
+        );
+    }
+
+    private static void testEdgeCasesFinalSseAcrossThresholds() {
+        int[] thresholds = {1, 2, 1000};
+
+        Point[] emptyData = points(new double[][] {
+            {0, 0}, {0, 2}, {10, 0}, {10, 2}, {20, 0}, {20, 2}
+        });
+        Centroid[] emptyStart = {
+            new Centroid(new double[] {0, 0}),
+            new Centroid(new double[] {5, 5}),
+            new Centroid(new double[] {10, 0}),
+            new Centroid(new double[] {20, 0})
+        };
+        KMeansResult seqEmpty = new SequentialKMeans(
+                new KMeansConfig(4, 15, 1e-9, 1L, 1000)).fit(emptyData, emptyStart);
+        boolean emptyMatch = true;
+        for (int threshold : thresholds) {
+            try (ParallelKMeans parRunner = new ParallelKMeans(
+                    new KMeansConfig(4, 15, 1e-9, 1L, threshold))) {
+                KMeansResult parEmpty = parRunner.fit(emptyData, emptyStart);
+                if (!sameAssignments(seqEmpty.getAssignments(), parEmpty.getAssignments())
+                        || !sameCentroids(seqEmpty.getCentroids(), parEmpty.getCentroids())
+                        || seqEmpty.getEmptyClusterUpdates() != parEmpty.getEmptyClusterUpdates()
+                        || Math.abs(seqEmpty.getSse() - parEmpty.getSse()) > 1e-9) {
+                    emptyMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            emptyMatch,
+            "Empty-cluster final assignment and SSE match Sequential across thresholds 1, 2, 1000"
+        );
+
+        Point[] dupData = points(new double[][] {
+            {1, 1}, {1, 1}, {1, 1}, {9, 9}, {9, 9}, {9, 9}
+        });
+        Centroid[] dupStart = {
+            new Centroid(new double[] {1, 1}),
+            new Centroid(new double[] {9, 9})
+        };
+        KMeansResult seqDup = new SequentialKMeans(
+                new KMeansConfig(2, 15, 1e-9, 1L, 1)).fit(dupData, dupStart);
+        boolean dupMatch = true;
+        for (int threshold : new int[] {1, 2}) {
+            try (ParallelKMeans parRunner = new ParallelKMeans(
+                    new KMeansConfig(2, 15, 1e-9, 1L, threshold))) {
+                KMeansResult parDup = parRunner.fit(dupData, dupStart);
+                if (!sameAssignments(seqDup.getAssignments(), parDup.getAssignments())
+                        || Math.abs(parDup.getSse()) > 1e-9) {
+                    dupMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            dupMatch,
+            "Duplicate points final assignment and SSE=0 match Sequential at thresholds 1 and 2"
+        );
+
+        Point[] identicalData = points(new double[][] {
+            {3, 3}, {3, 3}, {3, 3}, {3, 3}, {3, 3}, {3, 3}
+        });
+        KMeansResult seqIdent = new SequentialKMeans(
+                new KMeansConfig(3, 10, 1e-9, 4L, 1)).fit(identicalData);
+        boolean identMatch = true;
+        for (int threshold : new int[] {1, 2}) {
+            try (ParallelKMeans parRunner = new ParallelKMeans(
+                    new KMeansConfig(3, 10, 1e-9, 4L, threshold))) {
+                KMeansResult parIdent = parRunner.fit(identicalData);
+                if (!sameAssignments(seqIdent.getAssignments(), parIdent.getAssignments())
+                        || seqIdent.getEmptyClusterUpdates() != parIdent.getEmptyClusterUpdates()
+                        || Math.abs(parIdent.getSse()) > 1e-9) {
+                    identMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            identMatch,
+            "All-identical points final assignment and SSE=0 match Sequential at thresholds 1 and 2"
+        );
+    }
+
+    private static void testTieBreakingAndFlatSumsIndexing() {
+        Point[] tiedData = points(new double[][] {
+            {1, 0}, {1, 0}, {1, 0}, {1, 0}
+        });
+        Centroid[] tiedStart = {
+            new Centroid(new double[] {0, 0}),
+            new Centroid(new double[] {2, 0})
+        };
+        KMeansResult seqTied = new SequentialKMeans(
+                new KMeansConfig(2, 1, 1e-12, 1L, 1)).fit(tiedData, tiedStart);
+        boolean tieMatch = true;
+        for (int threshold : new int[] {1, 2, 1000}) {
+            try (ParallelKMeans parRunner = new ParallelKMeans(
+                    new KMeansConfig(2, 1, 1e-12, 1L, threshold))) {
+                KMeansResult parTied = parRunner.fit(tiedData, tiedStart);
+                if (!sameAssignments(parTied.getAssignments(), new int[] {0, 0, 0, 0})
+                        || !sameAssignments(seqTied.getAssignments(), parTied.getAssignments())
+                        || Math.abs(seqTied.getSse() - parTied.getSse()) > 1e-9) {
+                    tieMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            tieMatch,
+            "Equal-distance tie-breaking selects smallest centroid index across thresholds 1, 2, 1000"
+        );
+
+        int k = 4;
+        int d = 5;
+        double[][] multiDim = new double[40][d];
+        for (int i = 0; i < multiDim.length; i++) {
+            int c = i % k;
+            for (int dim = 0; dim < d; dim++) {
+                multiDim[i][dim] = (c + 1) * 100.0 + (dim + 1) * 3.0 + (i / k);
+            }
+        }
+        Point[] flatData = points(multiDim);
+        KMeansResult seqFlat = new SequentialKMeans(
+                new KMeansConfig(k, 30, 1e-9, 9L, 1)).fit(flatData);
+        boolean flatMatch = true;
+        for (int threshold : new int[] {1, 2, 1000}) {
+            try (ParallelKMeans parRunner = new ParallelKMeans(
+                    new KMeansConfig(k, 30, 1e-9, 9L, threshold))) {
+                KMeansResult parFlat = parRunner.fit(flatData);
+                double tol = Math.max(1e-8, 1e-10 * Math.max(seqFlat.getSse(), parFlat.getSse()));
+                if (!sameAssignments(seqFlat.getAssignments(), parFlat.getAssignments())
+                        || !sameCentroids(seqFlat.getCentroids(), parFlat.getCentroids())
+                        || Math.abs(seqFlat.getSse() - parFlat.getSse()) > tol) {
+                    flatMatch = false;
+                    break;
+                }
+            }
+        }
+        check(
+            flatMatch,
+            "Flat sums indexing (K=4, D=5) matches Sequential centroids, assignments, and SSE"
         );
     }
 

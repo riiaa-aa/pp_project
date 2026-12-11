@@ -101,13 +101,31 @@ public final class Cluster {
                     "sums length " + sums.length + " does not match centroid dimensions "
                             + dimensions);
         }
+        return recalculateFromSumsSlice(sums, 0, count);
+    }
+
+    /**
+     * Package-private variant consuming a contiguous {@code dimensions}-length
+     * slice starting at {@code offset} inside a flat per-cluster sums array.
+     */
+    Recalculation recalculateFromSumsSlice(double[] sums, int offset, int count) {
+        int dimensions = centroid.getDimensions();
+        if (sums == null) {
+            throw new NullPointerException("sums must not be null");
+        }
+        if (offset < 0 || offset + dimensions > sums.length) {
+            throw new IllegalArgumentException(
+                    "sums slice [" + offset + ".." + (offset + dimensions)
+                            + ") out of bounds for length " + sums.length);
+        }
         if (count < 0) {
             throw new IllegalArgumentException("count must be >= 0, got " + count);
         }
         for (int d = 0; d < dimensions; d++) {
-            if (Double.isNaN(sums[d]) || Double.isInfinite(sums[d])) {
+            double value = sums[offset + d];
+            if (Double.isNaN(value) || Double.isInfinite(value)) {
                 throw new IllegalArgumentException(
-                        "sum coordinate " + d + " must be finite, got " + sums[d]);
+                        "sum coordinate " + d + " must be finite, got " + value);
             }
         }
         if (count == 0) {
@@ -115,7 +133,7 @@ public final class Cluster {
         }
         double[] mean = new double[dimensions];
         for (int d = 0; d < dimensions; d++) {
-            mean[d] = sums[d] / count;
+            mean[d] = sums[offset + d] / count;
         }
         Centroid updated = new Centroid(mean);
         double movement = centroid.euclideanDistanceTo(updated);
