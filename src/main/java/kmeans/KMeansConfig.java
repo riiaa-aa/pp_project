@@ -14,6 +14,12 @@ package kmeans;
  */
 public final class KMeansConfig {
 
+    /** Centroid initialization strategy. */
+    public enum InitMethod {
+        RANDOM,
+        KMEANS_PLUS_PLUS
+    }
+
     /** Used when the caller does not choose a Fork/Join split size. */
     public static final int DEFAULT_PARALLEL_THRESHOLD = 1000;
 
@@ -22,9 +28,10 @@ public final class KMeansConfig {
     private final double tolerance;
     private final long seed;
     private final int parallelThreshold;
+    private final InitMethod initMethod;
 
     public KMeansConfig(int k, int maxIterations, double tolerance, long seed) {
-        this(k, maxIterations, tolerance, seed, DEFAULT_PARALLEL_THRESHOLD);
+        this(k, maxIterations, tolerance, seed, DEFAULT_PARALLEL_THRESHOLD, InitMethod.RANDOM);
     }
 
     /**
@@ -37,6 +44,25 @@ public final class KMeansConfig {
      */
     public KMeansConfig(
             int k, int maxIterations, double tolerance, long seed, int parallelThreshold) {
+        this(k, maxIterations, tolerance, seed, parallelThreshold, InitMethod.RANDOM);
+    }
+
+    /**
+     * @param k                  number of clusters, must be {@code >= 1}
+     * @param maxIterations      maximum assignment/update cycles, must be {@code >= 1}
+     * @param tolerance          stop when max centroid movement is strictly below this
+     *                           value; must be finite and {@code >= 0}
+     * @param seed               seed for centroid sampling
+     * @param parallelThreshold  minimum points per parallel task, must be {@code >= 1}
+     * @param initMethod         centroid initialization strategy, must not be {@code null}
+     */
+    public KMeansConfig(
+            int k,
+            int maxIterations,
+            double tolerance,
+            long seed,
+            int parallelThreshold,
+            InitMethod initMethod) {
         if (k <= 0) {
             throw new IllegalArgumentException("K must be >= 1, got " + k);
         }
@@ -52,11 +78,15 @@ public final class KMeansConfig {
             throw new IllegalArgumentException(
                     "parallelThreshold must be >= 1, got " + parallelThreshold);
         }
+        if (initMethod == null) {
+            throw new NullPointerException("initMethod must not be null");
+        }
         this.k = k;
         this.maxIterations = maxIterations;
         this.tolerance = tolerance;
         this.seed = seed;
         this.parallelThreshold = parallelThreshold;
+        this.initMethod = initMethod;
     }
 
     public int getK() {
@@ -77,5 +107,9 @@ public final class KMeansConfig {
 
     public int getParallelThreshold() {
         return parallelThreshold;
+    }
+
+    public InitMethod getInitMethod() {
+        return initMethod;
     }
 }

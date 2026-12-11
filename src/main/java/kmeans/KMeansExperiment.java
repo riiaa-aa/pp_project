@@ -10,6 +10,7 @@ import java.util.Locale;
 public final class KMeansExperiment {
 
     static final Mode DEFAULT_MODE = Mode.SEQUENTIAL;
+    static final KMeansConfig.InitMethod DEFAULT_INIT_METHOD = KMeansConfig.InitMethod.RANDOM;
     static final int DEFAULT_K = 3;
     static final int DEFAULT_MAX_ITERATIONS = 100;
     static final double DEFAULT_TOLERANCE = 1e-6;
@@ -72,6 +73,7 @@ public final class KMeansExperiment {
 
         String dataPath = null;
         Mode mode = DEFAULT_MODE;
+        KMeansConfig.InitMethod initMethod = DEFAULT_INIT_METHOD;
         int k = DEFAULT_K;
         int maxIterations = DEFAULT_MAX_ITERATIONS;
         double tolerance = DEFAULT_TOLERANCE;
@@ -97,6 +99,9 @@ public final class KMeansExperiment {
                     break;
                 case "--mode":
                     mode = parseMode(nextValue(args, ++i, "--mode"));
+                    break;
+                case "--init":
+                    initMethod = parseInitMethod(nextValue(args, ++i, "--init"));
                     break;
                 case "--k":
                     k = parseInt(nextValue(args, ++i, "--k"), "--k");
@@ -132,7 +137,8 @@ public final class KMeansExperiment {
             throw new IllegalArgumentException("missing required option --data <path>");
         }
 
-        KMeansConfig config = new KMeansConfig(k, maxIterations, tolerance, seed, threshold);
+        KMeansConfig config = new KMeansConfig(
+                k, maxIterations, tolerance, seed, threshold, initMethod);
         return new ExperimentOptions(dataPath, mode, config, plotPath, false);
     }
 
@@ -185,6 +191,8 @@ public final class KMeansExperiment {
         sb.append("=== K-Means Experiment Results ===").append(System.lineSeparator());
         sb.append("Algorithm         : ").append(options.getMode().displayName())
                 .append(System.lineSeparator());
+        sb.append("Initialization    : ").append(formatInitMethod(config.getInitMethod()))
+                .append(System.lineSeparator());
         sb.append("Dataset           : ").append(options.getDataPath())
                 .append(System.lineSeparator());
         sb.append("Points            : ").append(outcome.getPointCount())
@@ -225,6 +233,7 @@ public final class KMeansExperiment {
                 + "Options:" + nl
                 + "  --data <path>             Path to numeric dataset file (required)" + nl
                 + "  --mode <sequential|parallel>  Execution mode (default: sequential)" + nl
+                + "  --init <random|kmeans++>  Centroid initialization (default: random)" + nl
                 + "  --k <int>                 Number of clusters >= 1 (default: "
                 + DEFAULT_K + ")" + nl
                 + "  --max-iterations <int>    Maximum iterations >= 1 (default: "
@@ -256,6 +265,24 @@ public final class KMeansExperiment {
         }
         throw new IllegalArgumentException(
                 "invalid mode '" + value + "': expected 'sequential' or 'parallel'");
+    }
+
+    private static KMeansConfig.InitMethod parseInitMethod(String value) {
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if ("random".equals(normalized)) {
+            return KMeansConfig.InitMethod.RANDOM;
+        }
+        if ("kmeans++".equals(normalized)) {
+            return KMeansConfig.InitMethod.KMEANS_PLUS_PLUS;
+        }
+        throw new IllegalArgumentException(
+                "invalid init method '" + value + "': expected 'random' or 'kmeans++'");
+    }
+
+    private static String formatInitMethod(KMeansConfig.InitMethod initMethod) {
+        return initMethod == KMeansConfig.InitMethod.KMEANS_PLUS_PLUS
+                ? "kmeans++ (K-Means++)"
+                : "random (Fisher-Yates)";
     }
 
     private static int parseInt(String value, String optionName) {

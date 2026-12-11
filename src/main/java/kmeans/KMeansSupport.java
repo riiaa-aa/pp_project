@@ -47,8 +47,18 @@ final class KMeansSupport {
         }
     }
 
-    /** Samples {@code k} distinct dataset rows deterministically from {@code config.getSeed()}. */
+    /**
+     * Samples {@code k} distinct dataset rows deterministically according to
+     * {@code config.getInitMethod()} and {@code config.getSeed()}.
+     */
     static Centroid[] selectInitialCentroids(Point[] data, KMeansConfig config) {
+        if (config.getInitMethod() == KMeansConfig.InitMethod.KMEANS_PLUS_PLUS) {
+            return selectKMeansPlusPlusCentroids(data, config);
+        }
+        return selectRandomCentroids(data, config);
+    }
+
+    private static Centroid[] selectRandomCentroids(Point[] data, KMeansConfig config) {
         int n = data.length;
         int k = config.getK();
         int[] indices = new int[n];
@@ -67,6 +77,94 @@ final class KMeansSupport {
             centroids[c] = Centroid.fromPoint(data[indices[c]]);
         }
         return centroids;
+    }
+
+    private static Centroid[] selectKMeansPlusPlusCentroids(Point[] data, KMeansConfig config) {
+        int n = data.length;
+        int k = config.getK();
+        Random random = new Random(config.getSeed());
+        Centroid[] centroids = new Centroid[k];
+
+        int firstIndex = random.nextInt(n);
+        centroids[0] = Centroid.fromPoint(data[firstIndex]);
+        if (k == 1) {
+            return centroids;
+        }
+
+        boolean[] chosen = new boolean[n];
+        chosen[firstIndex] = true;
+        double[] minDistSq = new double[n];
+        Point firstPoint = centroids[0].asPoint();
+        for (int i = 0; i < n; i++) {
+            if (!chosen[i]) {
+                minDistSq[i] = data[i].squaredDistanceTo(firstPoint);
+            }
+        }
+
+        for (int c = 1; c < k; c++) {
+            double totalWeight = 0.0;
+            for (int i = 0; i < n; i++) {
+                if (!chosen[i]) {
+                    totalWeight += minDistSq[i];
+                }
+            }
+
+            int selected;
+            if (totalWeight <= 0.0 || Double.isNaN(totalWeight) || Double.isInfinite(totalWeight)) {
+                selected = pickUniformUnchosen(chosen, n - c, random);
+            } else {
+                double target = random.nextDouble() * totalWeight;
+                double cumulative = 0.0;
+                selected = -1;
+                int lastPositive = -1;
+                for (int i = 0; i < n; i++) {
+                    if (!chosen[i] && minDistSq[i] > 0.0) {
+                        lastPositive = i;
+                        cumulative += minDistSq[i];
+                        if (cumulative >= target) {
+                            selected = i;
+                            break;
+                        }
+                    }
+                }
+                if (selected == -1) {
+                    selected = lastPositive != -1
+                            ? lastPositive
+                            : pickUniformUnchosen(chosen, n - c, random);
+                }
+            }
+
+            chosen[selected] = true;
+            minDistSq[selected] = 0.0;
+            centroids[c] = Centroid.fromPoint(data[selected]);
+
+            if (c + 1 < k) {
+                Point added = centroids[c].asPoint();
+                for (int i = 0; i < n; i++) {
+                    if (!chosen[i] && minDistSq[i] > 0.0) {
+                        double distSq = data[i].squaredDistanceTo(added);
+                        if (distSq < minDistSq[i]) {
+                            minDistSq[i] = distSq;
+                        }
+                    }
+                }
+            }
+        }
+
+        return centroids;
+    }
+
+    private static int pickUniformUnchosen(boolean[] chosen, int remainingCount, Random random) {
+        int pickOffset = random.nextInt(remainingCount);
+        for (int i = 0; i < chosen.length; i++) {
+            if (!chosen[i]) {
+                if (pickOffset == 0) {
+                    return i;
+                }
+                pickOffset--;
+            }
+        }
+        throw new IllegalStateException("no unchosen points available");
     }
 
     /** Validates and defensively copies a caller-supplied centroid array. */

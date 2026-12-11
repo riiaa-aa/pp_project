@@ -54,6 +54,7 @@ public final class SequentialKMeansSelfCheck {
         testNumericalAndResultEdgeCases();
         testDatasetLoaderExpanded();
         testConfigConstructorAndResultDimensionValidation();
+        testKMeansPlusPlusInitialization();
 
         if (failures > 0) {
             System.out.println("FAILED " + failures + " check(s)");
@@ -1220,6 +1221,77 @@ public final class SequentialKMeansSelfCheck {
                 new KMeansResult(mismatched, new int[] {0, 1}, 1, true, 0.0, 0);
             }
         }, "KMeansResult rejects centroids with inconsistent dimensions");
+    }
+
+    private static void testKMeansPlusPlusInitialization() {
+        KMeansConfig fourArg = new KMeansConfig(3, 20, 1e-9, 42L);
+        KMeansConfig fiveArg = new KMeansConfig(3, 20, 1e-9, 42L, 500);
+        check(fourArg.getInitMethod() == KMeansConfig.InitMethod.RANDOM
+                        && fiveArg.getInitMethod() == KMeansConfig.InitMethod.RANDOM,
+                "existing KMeansConfig constructors default to InitMethod.RANDOM");
+
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                new KMeansConfig(2, 10, 1e-6, 1L, 100, null);
+            }
+        }, "KMeansConfig rejects null InitMethod");
+
+        double[][] separated = {
+                {0, 0}, {0, 1}, {1, 0}, {1, 1},
+                {50, 0}, {50, 1}, {51, 0}, {51, 1},
+                {100, 100}, {100, 101}, {101, 100}, {101, 101}
+        };
+        Point[] sepPoints = points(separated);
+        KMeansConfig kppConfig1 = new KMeansConfig(
+                3, 30, 1e-9, 7L, 1000, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS);
+        KMeansConfig kppConfig2 = new KMeansConfig(
+                3, 30, 1e-9, 7L, 1000, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS);
+
+        Centroid[] init1 = new SequentialKMeans(kppConfig1).initialCentroids(sepPoints);
+        Centroid[] init2 = new SequentialKMeans(kppConfig2).initialCentroids(sepPoints);
+        check(sameCentroids(init1, init2),
+                "K-Means++ initialCentroids is deterministic for the same seed");
+        check(distinctRows(coordinatesOf(init1)),
+                "K-Means++ selects distinct initial rows");
+
+        KMeansResult kppResult = new SequentialKMeans(kppConfig1).fit(sepPoints);
+        check(kppResult.isConverged() && Math.abs(kppResult.getSse() - 6.0) < 1e-9,
+                "K-Means++ reaches optimal SSE=6.0 on 3 separated clusters, got "
+                        + kppResult.getSse());
+
+        // K = 1 with K-Means++
+        KMeansResult k1Result = new SequentialKMeans(
+                new KMeansConfig(1, 20, 1e-9, 3L, 100, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS))
+                .fit(points(new double[][] {{0, 0}, {3, 0}, {0, 3}}));
+        check(k1Result.isConverged() && samePoint(k1Result.getCentroids()[0], 1.0, 1.0),
+                "K-Means++ handles K=1 cleanly");
+
+        // K = N with K-Means++ selects every point distinctly with SSE = 0
+        Point[] nEqualsK = points(new double[][] {{0, 0}, {10, 0}, {0, 10}, {10, 10}});
+        KMeansResult knResult = new SequentialKMeans(
+                new KMeansConfig(4, 20, 1e-9, 5L, 100, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS))
+                .fit(nEqualsK);
+        check(knResult.isConverged()
+                        && Math.abs(knResult.getSse()) < 1e-12
+                        && distinctRows(coordinatesOf(knResult.getCentroids())),
+                "K-Means++ handles K=N by selecting all distinct points with SSE=0");
+
+        // Duplicate and all-identical points (zero total distance fallback)
+        Point[] identical = points(new double[][] {{4, 4}, {4, 4}, {4, 4}, {4, 4}, {4, 4}});
+        KMeansResult identicalResult = new SequentialKMeans(
+                new KMeansConfig(3, 10, 1e-9, 11L, 100, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS))
+                .fit(identical);
+        check(finiteResult(identicalResult)
+                        && Math.abs(identicalResult.getSse()) < 1e-12
+                        && identicalResult.getEmptyClusterUpdates() >= 1,
+                "K-Means++ handles all-identical points without NaN or division by zero");
+
+        Point[] duplicates = points(new double[][] {{1, 1}, {1, 1}, {9, 9}, {9, 9}});
+        KMeansResult dupResult = new SequentialKMeans(
+                new KMeansConfig(3, 10, 1e-9, 11L, 100, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS))
+                .fit(duplicates);
+        check(finiteResult(dupResult) && Math.abs(dupResult.getSse()) < 1e-12,
+                "K-Means++ handles duplicate points cleanly when K > unique coordinates");
     }
 
     private static void expectLoaderError(File file, String expectedSubstring, String message)
