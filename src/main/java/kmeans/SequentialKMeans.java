@@ -1,7 +1,5 @@
 package kmeans;
 
-import java.util.Random;
-
 /**
  * Sequential Lloyd K-Means (Member 1), using the shared Member 3 types.
  *
@@ -62,16 +60,13 @@ public final class SequentialKMeans implements KMeans {
     }
 
     public KMeansResult fit(Point[] data, Centroid[] suppliedCentroids) {
-        int dimensions = validateData(data);
+        int dimensions = KMeansSupport.validateData(data);
         int k = config.getK();
-        if (k > data.length) {
-            throw new IllegalArgumentException(
-                    "K (" + k + ") cannot exceed the number of points (" + data.length + ")");
-        }
+        KMeansSupport.validateK(k, data.length);
 
         Centroid[] centroids = suppliedCentroids == null
-                ? selectInitialCentroids(data)
-                : copyCentroids(suppliedCentroids, dimensions);
+                ? KMeansSupport.selectInitialCentroids(data, config)
+                : KMeansSupport.copyCentroids(suppliedCentroids, k, dimensions);
 
         int[] assignments = new int[data.length];
         for (int i = 0; i < assignments.length; i++) {
@@ -87,7 +82,7 @@ public final class SequentialKMeans implements KMeans {
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             iterations = iteration;
             boolean assignmentChanged = assign(data, centroids, assignments);
-            UpdateStats stats = update(data, centroids, assignments);
+            KMeansSupport.UpdateStats stats = update(data, centroids, assignments);
             emptyClusterUpdates += stats.emptyClusters;
             if (!assignmentChanged || stats.maxMovement < tolerance) {
                 converged = true;
@@ -101,7 +96,7 @@ public final class SequentialKMeans implements KMeans {
         // does not count as another iteration.
         assign(data, centroids, assignments);
 
-        double sse = sumOfSquaredErrors(data, centroids, assignments);
+        double sse = KMeansSupport.sumOfSquaredErrors(data, centroids, assignments);
         return new KMeansResult(
                 centroids,
                 assignments,
@@ -112,34 +107,9 @@ public final class SequentialKMeans implements KMeans {
     }
 
     public Centroid[] initialCentroids(Point[] data) {
-        validateData(data);
-        if (config.getK() > data.length) {
-            throw new IllegalArgumentException(
-                    "K (" + config.getK() + ") cannot exceed the number of points ("
-                            + data.length + ")");
-        }
-        return selectInitialCentroids(data);
-    }
-
-    private Centroid[] selectInitialCentroids(Point[] data) {
-        int n = data.length;
-        int k = config.getK();
-        int[] indices = new int[n];
-        for (int i = 0; i < n; i++) {
-            indices[i] = i;
-        }
-        Random random = new Random(config.getSeed());
-        for (int i = 0; i < k; i++) {
-            int swapWith = i + random.nextInt(n - i);
-            int tmp = indices[i];
-            indices[i] = indices[swapWith];
-            indices[swapWith] = tmp;
-        }
-        Centroid[] centroids = new Centroid[k];
-        for (int c = 0; c < k; c++) {
-            centroids[c] = Centroid.fromPoint(data[indices[c]]);
-        }
-        return centroids;
+        KMeansSupport.validateData(data);
+        KMeansSupport.validateK(config.getK(), data.length);
+        return KMeansSupport.selectInitialCentroids(data, config);
     }
 
     /**
@@ -157,7 +127,8 @@ public final class SequentialKMeans implements KMeans {
         return changed;
     }
 
-    private static UpdateStats update(Point[] data, Centroid[] centroids, int[] assignments) {
+    private static KMeansSupport.UpdateStats update(
+            Point[] data, Centroid[] centroids, int[] assignments) {
         int k = centroids.length;
         int dimensions = centroids[0].getDimensions();
         double[][] sums = new double[k][dimensions];
@@ -176,96 +147,6 @@ public final class SequentialKMeans implements KMeans {
             }
         }
 
-        int emptyClusters = 0;
-        double maxMovement = 0.0;
-        int assigned = 0;
-        for (int c = 0; c < k; c++) {
-            int count = counts[c];
-            assigned += count;
-            if (count == 0) {
-                emptyClusters++;
-                continue;
-            }
-            double[] mean = new double[dimensions];
-            for (int d = 0; d < dimensions; d++) {
-                mean[d] = sums[c][d] / count;
-            }
-            Centroid updated = new Centroid(mean);
-            double movement = centroids[c].euclideanDistanceTo(updated);
-            if (movement > maxMovement) {
-                maxMovement = movement;
-            }
-            centroids[c] = updated;
-        }
-
-        if (assigned != data.length) {
-            throw new IllegalStateException(
-                    "assignment counts add up to " + assigned + ", expected " + data.length);
-        }
-        return new UpdateStats(maxMovement, emptyClusters);
-    }
-
-    private static double sumOfSquaredErrors(
-            Point[] data, Centroid[] centroids, int[] assignments) {
-        double sse = 0.0;
-        for (int i = 0; i < data.length; i++) {
-            sse += data[i].squaredDistanceTo(centroids[assignments[i]].asPoint());
-        }
-        return sse;
-    }
-
-    private static int validateData(Point[] data) {
-        if (data == null) {
-            throw new NullPointerException("dataset must not be null");
-        }
-        if (data.length == 0) {
-            throw new IllegalArgumentException("dataset must contain at least one point");
-        }
-        if (data[0] == null) {
-            throw new NullPointerException("point 0 must not be null");
-        }
-        int dimensions = data[0].getDimensions();
-        for (int i = 0; i < data.length; i++) {
-            Point point = data[i];
-            if (point == null) {
-                throw new NullPointerException("point " + i + " must not be null");
-            }
-            if (point.getDimensions() != dimensions) {
-                throw new IllegalArgumentException(
-                        "point " + i + " has dimension " + point.getDimensions()
-                                + " but expected " + dimensions);
-            }
-        }
-        return dimensions;
-    }
-
-    private Centroid[] copyCentroids(Centroid[] supplied, int dimensions) {
-        if (supplied.length != config.getK()) {
-            throw new IllegalArgumentException(
-                    "expected " + config.getK() + " centroids, got " + supplied.length);
-        }
-        Centroid[] copy = new Centroid[supplied.length];
-        for (int c = 0; c < supplied.length; c++) {
-            if (supplied[c] == null) {
-                throw new NullPointerException("centroid " + c + " must not be null");
-            }
-            if (supplied[c].getDimensions() != dimensions) {
-                throw new IllegalArgumentException(
-                        "centroid " + c + " has dimension " + supplied[c].getDimensions()
-                                + " but expected " + dimensions);
-            }
-            copy[c] = new Centroid(supplied[c].copyCoordinates());
-        }
-        return copy;
-    }
-
-    private static final class UpdateStats {
-        final double maxMovement;
-        final int emptyClusters;
-
-        UpdateStats(double maxMovement, int emptyClusters) {
-            this.maxMovement = maxMovement;
-            this.emptyClusters = emptyClusters;
-        }
+        return KMeansSupport.updateCentroids(centroids, sums, counts, data.length);
     }
 }

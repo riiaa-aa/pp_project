@@ -48,6 +48,10 @@ public final class SequentialKMeansSelfCheck {
         testMultipleEmptyClustersRetainPreviousCentroids();
         testThreeDimensionalMultiClusterUpdate();
         testCountsAndMultiStepCentroidUpdates();
+        testKMeansResultDefensiveCopying();
+        testClusterRecalculateFromSums();
+        testSharedValidationAcrossImplementations();
+        testNumericalAndResultEdgeCases();
 
         if (failures > 0) {
             System.out.println("FAILED " + failures + " check(s)");
@@ -833,6 +837,185 @@ public final class SequentialKMeansSelfCheck {
                 "converged multi-step counts are 2 and 3");
         check(Math.abs(converged.getSse() - (8.0 / 3.0)) < 1e-9,
                 "converged multi-step SSE equals 8/3, got " + converged.getSse());
+    }
+
+    private static void testKMeansResultDefensiveCopying() {
+        double[] rawCoords0 = {0.0, 0.0};
+        double[] rawCoords1 = {10.0, 10.0};
+        Centroid[] inputCentroids = {new Centroid(rawCoords0), new Centroid(rawCoords1)};
+        int[] inputAssignments = {0, 0, 1, 1};
+
+        KMeansResult constructed = new KMeansResult(
+                inputCentroids, inputAssignments, 2, true, 4.0, 0);
+
+        rawCoords0[0] = 999.0;
+        rawCoords1[1] = -999.0;
+        inputCentroids[0] = new Centroid(new double[] {42.0, 42.0});
+        inputAssignments[0] = 1;
+        inputAssignments[2] = 0;
+
+        check(samePoint(constructed.getCentroids()[0], 0.0, 0.0)
+                        && samePoint(constructed.getCentroids()[1], 10.0, 10.0),
+                "KMeansResult constructor defensively copies input centroid array and coordinates");
+        check(sameAssignments(constructed.getAssignments(), new int[] {0, 0, 1, 1}),
+                "KMeansResult constructor defensively copies input assignments array");
+
+        int[] returnedAssignments = constructed.getAssignments();
+        returnedAssignments[0] = 99;
+        returnedAssignments[3] = 99;
+        check(sameAssignments(constructed.getAssignments(), new int[] {0, 0, 1, 1}),
+                "mutating array returned by getAssignments() does not alter stored assignments");
+
+        Centroid[] returnedCentroids = constructed.getCentroids();
+        returnedCentroids[0] = new Centroid(new double[] {77.0, 77.0});
+        returnedCentroids[1] = null;
+        check(samePoint(constructed.getCentroids()[0], 0.0, 0.0)
+                        && samePoint(constructed.getCentroids()[1], 10.0, 10.0),
+                "mutating array returned by getCentroids() does not alter stored centroids");
+
+        double[] copiedCentroidCoords = constructed.getCentroids()[0].copyCoordinates();
+        copiedCentroidCoords[0] = 555.0;
+        check(samePoint(constructed.getCentroids()[0], 0.0, 0.0),
+                "mutating copied centroid coordinates does not alter centroid");
+
+        double[][] data = {{0, 0}, {0, 2}, {10, 0}, {10, 2}};
+        Centroid[] supplied = centroids(new double[][] {{0, 0}, {10, 0}});
+        KMeansResult fitResult = model(2, 10, 1e-9).fit(points(data), supplied);
+        supplied[0] = new Centroid(new double[] {100, 100});
+        int[] fitAssignments = fitResult.getAssignments();
+        fitAssignments[0] = 1;
+        check(samePoint(fitResult.getCentroids()[0], 0.0, 1.0)
+                        && sameAssignments(fitResult.getAssignments(), new int[] {0, 0, 1, 1}),
+                "fit result stays isolated from later mutations to supplied centroids and returned labels");
+    }
+
+    private static void testClusterRecalculateFromSums() {
+        Cluster cluster = new Cluster(1, new Centroid(new double[] {1.0, 2.0}));
+
+        Cluster.Recalculation updated = cluster.recalculateFromSums(new double[] {9.0, 12.0}, 3);
+        check(!updated.isEmpty() && updated.getCount() == 3,
+                "Cluster.recalculateFromSums records non-empty count");
+        check(samePoint(updated.getCentroid(), 3.0, 4.0),
+                "Cluster.recalculateFromSums computes coordinate-wise mean (3,4)");
+        check(Math.abs(updated.getMovement() - Math.hypot(2.0, 2.0)) < 1e-12,
+                "Cluster.recalculateFromSums computes Euclidean movement");
+
+        Cluster.Recalculation empty = cluster.recalculateFromSums(new double[] {0.0, 0.0}, 0);
+        check(empty.isEmpty() && empty.getCount() == 0 && empty.getMovement() == 0.0,
+                "Cluster.recalculateFromSums handles empty cluster without dividing by zero");
+        check(samePoint(empty.getCentroid(), 1.0, 2.0),
+                "Cluster.recalculateFromSums retains previous centroid when count is zero");
+
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                cluster.recalculateFromSums(null, 1);
+            }
+        }, "Cluster.recalculateFromSums rejects null sums");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                cluster.recalculateFromSums(new double[] {1.0}, 1);
+            }
+        }, "Cluster.recalculateFromSums rejects mismatched sum dimensions");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                cluster.recalculateFromSums(new double[] {1.0, 2.0}, -1);
+            }
+        }, "Cluster.recalculateFromSums rejects negative count");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                cluster.members(new Point[] {null}, new int[] {1});
+            }
+        }, "Cluster.members rejects null point assigned to cluster");
+    }
+
+    private static void testSharedValidationAcrossImplementations() {
+        final Point[] validData = points(new double[][] {{0, 0}, {1, 1}});
+        final KMeans seq = model(2, 10, 1e-9);
+        final KMeans par = new ParallelKMeans(new KMeansConfig(2, 10, 1e-9, 1L, 1));
+
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                seq.fit(validData, centroids(new double[][] {{0, 0}}));
+            }
+        }, "SequentialKMeans rejects wrong supplied centroid count");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                par.fit(validData, centroids(new double[][] {{0, 0}}));
+            }
+        }, "ParallelKMeans rejects wrong supplied centroid count");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                seq.fit(validData, centroids(new double[][] {{0, 0, 0}, {1, 1, 1}}));
+            }
+        }, "SequentialKMeans rejects mismatched supplied centroid dimensions");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                par.fit(validData, centroids(new double[][] {{0, 0, 0}, {1, 1, 1}}));
+            }
+        }, "ParallelKMeans rejects mismatched supplied centroid dimensions");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                seq.fit(validData, new Centroid[] {new Centroid(new double[] {0, 0}), null});
+            }
+        }, "SequentialKMeans rejects null supplied centroid element");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                par.fit(validData, new Centroid[] {new Centroid(new double[] {0, 0}), null});
+            }
+        }, "ParallelKMeans rejects null supplied centroid element");
+    }
+
+    private static void testNumericalAndResultEdgeCases() {
+        final Cluster cluster = new Cluster(0, new Centroid(new double[] {1.0, 2.0}));
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                cluster.recalculateFromSums(new double[] {Double.NaN, 1.0}, 0);
+            }
+        }, "Cluster.recalculateFromSums rejects NaN sum even when count is zero");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                cluster.recalculateFromSums(new double[] {Double.POSITIVE_INFINITY, 1.0}, 2);
+            }
+        }, "Cluster.recalculateFromSums rejects infinite sum");
+
+        final Point[] overflowData = points(new double[][] {{1e308, 0.0}, {1e308, 0.0}});
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                model(1, 5, 1e-6).fit(overflowData);
+            }
+        }, "sum overflow to Infinity during centroid update is rejected cleanly");
+
+        final Centroid[] oneCentroid = centroids(new double[][] {{0.0, 0.0}});
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(new Centroid[0], new int[] {0}, 1, true, 0.0, 0);
+            }
+        }, "KMeansResult rejects empty centroid array");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(oneCentroid, new int[0], 1, true, 0.0, 0);
+            }
+        }, "KMeansResult rejects empty assignments array");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(oneCentroid, new int[] {1}, 1, true, 0.0, 0);
+            }
+        }, "KMeansResult rejects out-of-range cluster assignment");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(oneCentroid, new int[] {0}, 1, true, -1.0, 0);
+            }
+        }, "KMeansResult rejects negative SSE");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(oneCentroid, new int[] {0}, -1, true, 0.0, 0);
+            }
+        }, "KMeansResult rejects negative iteration count");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(oneCentroid, new int[] {0}, 1, true, 0.0, -1);
+            }
+        }, "KMeansResult rejects negative emptyClusterUpdates");
     }
 
     private static void write(File file, String contents) throws IOException {
