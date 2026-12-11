@@ -1,6 +1,7 @@
 
 package kmeans;
 
+import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.RecursiveTask;
 
 
@@ -120,4 +121,50 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
             assignmentChanged || other.assignmentChanged;
 }
 }
+
+    /**
+     * Fork/Join task for the closing assignment pass when only cluster labels
+     * need to be refreshed and coordinate sums/counts are not needed.
+     */
+    static final class FinalAssignTask extends RecursiveAction {
+
+        private final Point[] data;
+        private final Centroid[] centroids;
+        private final int[] assignments;
+        private final int start;
+        private final int end;
+        private final int threshold;
+
+        FinalAssignTask(
+                Point[] data,
+                Centroid[] centroids,
+                int[] assignments,
+                int start,
+                int end,
+                int threshold) {
+            this.data = data;
+            this.centroids = centroids;
+            this.assignments = assignments;
+            this.start = start;
+            this.end = end;
+            this.threshold = threshold;
+        }
+
+        @Override
+        protected void compute() {
+            int length = end - start;
+            if (length <= threshold) {
+                for (int i = start; i < end; i++) {
+                    assignments[i] = data[i].nearestCentroid(centroids);
+                }
+                return;
+            }
+            int middle = start + length / 2;
+            invokeAll(
+                    new FinalAssignTask(
+                            data, centroids, assignments, start, middle, threshold),
+                    new FinalAssignTask(
+                            data, centroids, assignments, middle, end, threshold));
+        }
+    }
 }

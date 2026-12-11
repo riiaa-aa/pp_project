@@ -7,9 +7,9 @@ package kmeans;
  * sequential and parallel runs by reading the same fields. Member 2 should
  * return this type rather than a parallel-only result class.
  *
- * <p>The constructor copies the centroid objects and the assignment array.
- * Centroids are immutable. Callers must not modify the array returned by
- * {@link #getAssignments()}.
+ * <p>The constructor defensively copies the centroid array and the assignment
+ * array, and getters return defensive copies so callers cannot mutate the
+ * stored result. {@link Centroid} instances themselves are immutable.
  */
 public final class KMeansResult {
 
@@ -30,17 +30,40 @@ public final class KMeansResult {
         if (centroids == null) {
             throw new NullPointerException("centroids must not be null");
         }
+        if (centroids.length == 0) {
+            throw new IllegalArgumentException("centroids must not be empty");
+        }
         if (assignments == null) {
             throw new NullPointerException("assignments must not be null");
+        }
+        if (assignments.length == 0) {
+            throw new IllegalArgumentException("assignments must not be empty");
+        }
+        if (iterations < 0) {
+            throw new IllegalArgumentException("iterations must be >= 0, got " + iterations);
+        }
+        if (Double.isNaN(sse) || Double.isInfinite(sse) || sse < 0.0) {
+            throw new IllegalArgumentException("sse must be finite and >= 0, got " + sse);
+        }
+        if (emptyClusterUpdates < 0) {
+            throw new IllegalArgumentException(
+                    "emptyClusterUpdates must be >= 0, got " + emptyClusterUpdates);
         }
         this.centroids = new Centroid[centroids.length];
         for (int c = 0; c < centroids.length; c++) {
             if (centroids[c] == null) {
                 throw new NullPointerException("centroid " + c + " must not be null");
             }
-            this.centroids[c] = new Centroid(centroids[c].copyCoordinates());
+            this.centroids[c] = centroids[c];
         }
         this.assignments = assignments.clone();
+        for (int i = 0; i < this.assignments.length; i++) {
+            if (this.assignments[i] < 0 || this.assignments[i] >= this.centroids.length) {
+                throw new IllegalArgumentException(
+                        "assignment " + i + " out of range 0.." + (this.centroids.length - 1)
+                                + ": " + this.assignments[i]);
+            }
+        }
         this.iterations = iterations;
         this.converged = converged;
         this.sse = sse;
@@ -52,9 +75,12 @@ public final class KMeansResult {
         return centroids.clone();
     }
 
-    /** Cluster index of each input row. Every value is in {@code 0 .. k-1}. */
+    /**
+     * Cluster index of each input row. Every value is in {@code 0 .. k-1}.
+     * Returns a defensive copy so modifications do not affect this result.
+     */
     public int[] getAssignments() {
-        return assignments;
+        return assignments.clone();
     }
 
     /** Assignment/update cycles actually performed, from 1 through the maximum. */

@@ -44,7 +44,11 @@ public final class Cluster {
         List<Point> members = new ArrayList<Point>();
         for (int i = 0; i < data.length; i++) {
             if (assignments[i] == index) {
-                members.add(data[i]);
+                Point point = data[i];
+                if (point == null) {
+                    throw new NullPointerException("point " + i + " must not be null");
+                }
+                members.add(point);
             }
         }
         return members;
@@ -66,6 +70,9 @@ public final class Cluster {
                 continue;
             }
             Point point = data[i];
+            if (point == null) {
+                throw new NullPointerException("point " + i + " must not be null");
+            }
             if (point.getDimensions() != dimensions) {
                 throw new IllegalArgumentException(
                         "point " + i + " has dimension " + point.getDimensions()
@@ -76,12 +83,39 @@ public final class Cluster {
                 sum[d] += point.getCoordinate(d);
             }
         }
+        return recalculateFromSums(sum, count);
+    }
+
+    /**
+     * Updates this cluster from pre-accumulated coordinate sums and point count.
+     *
+     * <p>When {@code count} is zero, the previous centroid is kept with zero movement.
+     */
+    public Recalculation recalculateFromSums(double[] sums, int count) {
+        int dimensions = centroid.getDimensions();
+        if (sums == null) {
+            throw new NullPointerException("sums must not be null");
+        }
+        if (sums.length != dimensions) {
+            throw new IllegalArgumentException(
+                    "sums length " + sums.length + " does not match centroid dimensions "
+                            + dimensions);
+        }
+        if (count < 0) {
+            throw new IllegalArgumentException("count must be >= 0, got " + count);
+        }
+        for (int d = 0; d < dimensions; d++) {
+            if (Double.isNaN(sums[d]) || Double.isInfinite(sums[d])) {
+                throw new IllegalArgumentException(
+                        "sum coordinate " + d + " must be finite, got " + sums[d]);
+            }
+        }
         if (count == 0) {
             return new Recalculation(this, 0.0, true, 0);
         }
         double[] mean = new double[dimensions];
         for (int d = 0; d < dimensions; d++) {
-            mean[d] = sum[d] / count;
+            mean[d] = sums[d] / count;
         }
         Centroid updated = new Centroid(mean);
         double movement = centroid.euclideanDistanceTo(updated);
