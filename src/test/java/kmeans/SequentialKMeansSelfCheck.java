@@ -44,6 +44,10 @@ public final class SequentialKMeansSelfCheck {
         testPointEncapsulation();
         testDatasetLoader();
         testConfigurationAndSharedContract();
+        testMultiClusterCoordinateMeans();
+        testMultipleEmptyClustersRetainPreviousCentroids();
+        testThreeDimensionalMultiClusterUpdate();
+        testCountsAndMultiStepCentroidUpdates();
 
         if (failures > 0) {
             System.out.println("FAILED " + failures + " check(s)");
@@ -715,6 +719,120 @@ public final class SequentialKMeansSelfCheck {
                 "the sequential algorithm ignores the parallel threshold");
         check(a.getIterations() >= 1 && a.getAssignments().length == data.length,
                 "the shared KMeans contract returns labels for every point");
+    }
+
+    private static void testMultiClusterCoordinateMeans() {
+        double[][] data = {
+                {-2, 0}, {-1, 3}, {0, 0},
+                {10, 10}, {12, 14},
+                {30, -4}, {32, -2}, {34, 0}, {36, 2}
+        };
+        double[][] start = {{0, 0}, {10, 10}, {32, 0}};
+        KMeansResult result = model(3, 20, 1e-9).fit(points(data), centroids(start));
+
+        check(result.isConverged() && result.getIterations() == 2,
+                "multi-cluster coordinate means converge in 2 cycles, got iterations="
+                        + result.getIterations() + " converged=" + result.isConverged());
+        check(result.getEmptyClusterUpdates() == 0,
+                "multi-cluster coordinate means have no empty clusters");
+        check(samePoint(result.getCentroids()[0], -1.0, 1.0)
+                        && samePoint(result.getCentroids()[1], 11.0, 12.0)
+                        && samePoint(result.getCentroids()[2], 33.0, -1.0),
+                "multi-cluster centroids equal exact coordinate-wise means");
+        check(sameAssignments(result.getAssignments(), new int[] {0, 0, 0, 1, 1, 2, 2, 2, 2}),
+                "multi-cluster assignments match expected clusters");
+        int[] clusterCounts = counts(result.getAssignments(), 3);
+        check(clusterCounts[0] == 3 && clusterCounts[1] == 2 && clusterCounts[2] == 4,
+                "multi-cluster counts are 3, 2, and 4");
+        check(Math.abs(result.getSse() - 58.0) < 1e-9,
+                "multi-cluster SSE equals 58.0, got " + result.getSse());
+    }
+
+    private static void testMultipleEmptyClustersRetainPreviousCentroids() {
+        double[][] data = {{0, 0}, {0, 2}, {10, 0}, {10, 2}};
+        double[][] start = {{0, 0}, {5, 5}, {10, 0}, {20, 20}};
+        KMeansResult result = model(4, 10, 1e-9).fit(points(data), centroids(start));
+
+        check(result.isConverged() && result.getIterations() == 2,
+                "multiple empty clusters converge in 2 cycles");
+        check(result.getEmptyClusterUpdates() == 4,
+                "two empty clusters across two cycles record 4 empty updates, got "
+                        + result.getEmptyClusterUpdates());
+        check(samePoint(result.getCentroids()[0], 0.0, 1.0)
+                        && samePoint(result.getCentroids()[1], 5.0, 5.0)
+                        && samePoint(result.getCentroids()[2], 10.0, 1.0)
+                        && samePoint(result.getCentroids()[3], 20.0, 20.0),
+                "both empty clusters retain their previous centroids while occupied clusters update");
+        int[] clusterCounts = counts(result.getAssignments(), 4);
+        check(clusterCounts[0] == 2 && clusterCounts[1] == 0
+                        && clusterCounts[2] == 2 && clusterCounts[3] == 0,
+                "empty clusters have count 0 and occupied clusters have count 2");
+        check(Math.abs(result.getSse() - 4.0) < 1e-9,
+                "multiple empty clusters SSE equals 4.0, got " + result.getSse());
+    }
+
+    private static void testThreeDimensionalMultiClusterUpdate() {
+        double[][] data = {
+                {1, 2, 3}, {3, 4, 5}, {5, 6, 7},
+                {-10, 0, 2}, {-12, 4, 6},
+                {20, -10, 0}, {22, -6, 3}, {24, -2, 6}, {26, 2, 11}
+        };
+        double[][] start = {{1, 2, 3}, {-10, 0, 2}, {20, -10, 0}};
+        KMeansResult result = model(3, 20, 1e-9).fit(points(data), centroids(start));
+
+        check(result.isConverged() && result.getIterations() == 2,
+                "3D multi-cluster run converges in 2 cycles");
+        check(result.getCentroids()[0].getDimensions() == 3
+                        && result.getCentroids()[1].getDimensions() == 3
+                        && result.getCentroids()[2].getDimensions() == 3,
+                "3D multi-cluster centroids all have 3 dimensions");
+        check(samePoint3(result.getCentroids()[0], 3.0, 4.0, 5.0)
+                        && samePoint3(result.getCentroids()[1], -11.0, 2.0, 4.0)
+                        && samePoint3(result.getCentroids()[2], 23.0, -4.0, 5.0),
+                "3D multi-cluster centroids equal exact 3D coordinate-wise means");
+        check(sameAssignments(result.getAssignments(), new int[] {0, 0, 0, 1, 1, 2, 2, 2, 2}),
+                "3D multi-cluster assignments match expected clusters");
+        int[] clusterCounts = counts(result.getAssignments(), 3);
+        check(clusterCounts[0] == 3 && clusterCounts[1] == 2 && clusterCounts[2] == 4,
+                "3D multi-cluster counts are 3, 2, and 4");
+        check(Math.abs(result.getSse() - 208.0) < 1e-9,
+                "3D multi-cluster SSE equals 208.0, got " + result.getSse());
+    }
+
+    private static void testCountsAndMultiStepCentroidUpdates() {
+        double[][] data = {{-10, 0}, {-10, 0}, {2, 0}, {4, 0}, {4, 0}};
+        double[][] start = {{0, 0}, {6, 0}};
+
+        KMeansResult afterOne = model(2, 1, 1e-9).fit(points(data), centroids(start));
+        check(!afterOne.isConverged() && afterOne.getIterations() == 1,
+                "multi-step update after 1 cycle stops at maxIterations=1");
+        check(samePoint(afterOne.getCentroids()[0], -6.0, 0.0)
+                        && samePoint(afterOne.getCentroids()[1], 4.0, 0.0),
+                "after 1 cycle centroids reflect 3-point and 2-point means (-6,0) and (4,0)");
+        int[] afterOneCounts = counts(afterOne.getAssignments(), 2);
+        check(afterOneCounts[0] == 2 && afterOneCounts[1] == 3,
+                "closing assignment after cycle 1 shifts middle point to cluster 1 (counts 2, 3)");
+
+        KMeansResult afterTwo = model(2, 2, 1e-9).fit(points(data), centroids(start));
+        check(!afterTwo.isConverged() && afterTwo.getIterations() == 2,
+                "multi-step update after 2 cycles stops at maxIterations=2");
+        check(samePoint(afterTwo.getCentroids()[0], -10.0, 0.0)
+                        && samePoint(afterTwo.getCentroids()[1], 10.0 / 3.0, 0.0),
+                "after 2 cycles centroids reflect updated 2-point and 3-point means (-10,0) and (10/3,0)");
+
+        KMeansResult converged = model(2, 10, 1e-9).fit(points(data), centroids(start));
+        check(converged.isConverged() && converged.getIterations() == 3,
+                "multi-step update converges on cycle 3, got " + converged.getIterations());
+        check(samePoint(converged.getCentroids()[0], -10.0, 0.0)
+                        && samePoint(converged.getCentroids()[1], 10.0 / 3.0, 0.0),
+                "converged multi-step centroids match (-10,0) and (10/3,0)");
+        check(sameAssignments(converged.getAssignments(), new int[] {0, 0, 1, 1, 1}),
+                "converged multi-step assignments match {0,0,1,1,1}");
+        int[] convergedCounts = counts(converged.getAssignments(), 2);
+        check(convergedCounts[0] == 2 && convergedCounts[1] == 3,
+                "converged multi-step counts are 2 and 3");
+        check(Math.abs(converged.getSse() - (8.0 / 3.0)) < 1e-9,
+                "converged multi-step SSE equals 8/3, got " + converged.getSse());
     }
 
     private static void write(File file, String contents) throws IOException {

@@ -15,8 +15,8 @@ import java.util.Random;
  *
  * <p><b>Tie-break.</b> {@link Point#nearestCentroid} keeps the smaller index.
  *
- * <p><b>Empty clusters.</b> {@link Cluster#recalculate} keeps the previous
- * centroid when the assignment count is zero. It does not divide by zero.
+ * <p><b>Empty clusters.</b> When a cluster's assignment count is zero, the update
+ * keeps the previous centroid and does not divide by zero.
  *
  * <p><b>Initialization.</b> {@link #initialCentroids} copies {@code k} distinct
  * dataset rows with a partial Fisher-Yates shuffle driven by {@link Random}
@@ -158,21 +158,46 @@ public final class SequentialKMeans implements KMeans {
     }
 
     private static UpdateStats update(Point[] data, Centroid[] centroids, int[] assignments) {
+        int k = centroids.length;
+        int dimensions = centroids[0].getDimensions();
+        double[][] sums = new double[k][dimensions];
+        int[] counts = new int[k];
+
+        for (int i = 0; i < data.length; i++) {
+            int cluster = assignments[i];
+            if (cluster < 0 || cluster >= k) {
+                throw new IllegalStateException(
+                        "point " + i + " has invalid cluster assignment " + cluster);
+            }
+            counts[cluster]++;
+            Point point = data[i];
+            for (int d = 0; d < dimensions; d++) {
+                sums[cluster][d] += point.getCoordinate(d);
+            }
+        }
+
         int emptyClusters = 0;
         double maxMovement = 0.0;
         int assigned = 0;
-        for (int c = 0; c < centroids.length; c++) {
-            Cluster.Recalculation recalculation =
-                    new Cluster(c, centroids[c]).recalculate(data, assignments);
-            centroids[c] = recalculation.getCentroid();
-            assigned += recalculation.getCount();
-            if (recalculation.isEmpty()) {
+        for (int c = 0; c < k; c++) {
+            int count = counts[c];
+            assigned += count;
+            if (count == 0) {
                 emptyClusters++;
+                continue;
             }
-            if (recalculation.getMovement() > maxMovement) {
-                maxMovement = recalculation.getMovement();
+            double[] mean = new double[dimensions];
+            for (int d = 0; d < dimensions; d++) {
+                mean[d] = sums[c][d] / count;
             }
+            Centroid updated = new Centroid(mean);
+            double movement = centroids[c].euclideanDistanceTo(updated);
+            if (movement > maxMovement) {
+                maxMovement = movement;
+            }
+            centroids[c] = updated;
         }
+
         if (assigned != data.length) {
             throw new IllegalStateException(
                     "assignment counts add up to " + assigned + ", expected " + data.length);
