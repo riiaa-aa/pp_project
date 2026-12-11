@@ -52,6 +52,8 @@ public final class SequentialKMeansSelfCheck {
         testClusterRecalculateFromSums();
         testSharedValidationAcrossImplementations();
         testNumericalAndResultEdgeCases();
+        testDatasetLoaderExpanded();
+        testConfigConstructorAndResultDimensionValidation();
 
         if (failures > 0) {
             System.out.println("FAILED " + failures + " check(s)");
@@ -1016,6 +1018,225 @@ public final class SequentialKMeansSelfCheck {
                 new KMeansResult(oneCentroid, new int[] {0}, 1, true, 0.0, -1);
             }
         }, "KMeansResult rejects negative emptyClusterUpdates");
+    }
+
+    private static void testDatasetLoaderExpanded() {
+        File whitespace = null;
+        File semicolon = null;
+        File commentsAndBlanks = null;
+        File headerAndData = null;
+        File headerOnly = null;
+        File emptyFile = null;
+        File badFirstNaN = null;
+        File badFirstQuestion = null;
+        File badFirstEmptyField = null;
+        File badFirstMixed = null;
+        File badFirstInfinity = null;
+        File badLaterAlpha = null;
+        File badLaterQuestion = null;
+        File badLaterEmptyField = null;
+        File badLaterNaN = null;
+        File badLaterInfinity = null;
+        File badDimensions = null;
+
+        try {
+            whitespace = File.createTempFile("kmeans-ws", ".txt");
+            write(whitespace, "1.0   2.5\n3.0\t4.5\n");
+            Point[] wsPoints = new DatasetLoader().load(whitespace.getAbsolutePath());
+            check(wsPoints.length == 2
+                            && wsPoints[0].getCoordinate(0) == 1.0
+                            && wsPoints[1].getCoordinate(1) == 4.5,
+                    "dataset loader reads whitespace-separated rows via String path");
+
+            semicolon = File.createTempFile("kmeans-semi", ".csv");
+            write(semicolon, "1;2;3\n4;5;6\n");
+            Point[] semiPoints = new DatasetLoader().load(semicolon);
+            check(semiPoints.length == 2
+                            && semiPoints[0].getDimensions() == 3
+                            && semiPoints[1].getCoordinate(2) == 6.0,
+                    "dataset loader reads semicolon-separated 3D rows");
+
+            commentsAndBlanks = File.createTempFile("kmeans-comments", ".csv");
+            write(commentsAndBlanks, "\n# leading comment\n\n1,2\n  # mid comment\n\n3,4\n\n");
+            Point[] commentPoints = new DatasetLoader().load(commentsAndBlanks);
+            check(commentPoints.length == 2
+                            && commentPoints[0].getCoordinate(0) == 1.0
+                            && commentPoints[1].getCoordinate(1) == 4.0,
+                    "dataset loader skips blank lines and # comment lines");
+
+            headerAndData = File.createTempFile("kmeans-valid-header", ".csv");
+            write(headerAndData, "# comment before header\ncol_a,col_b\n5,6\n7,8\n");
+            Point[] headerPoints = new DatasetLoader().load(headerAndData);
+            check(headerPoints.length == 2
+                            && headerPoints[0].getCoordinate(0) == 5.0
+                            && headerPoints[1].getCoordinate(1) == 8.0,
+                    "dataset loader skips valid text header after comments and parses data");
+
+            headerOnly = File.createTempFile("kmeans-header-only", ".csv");
+            write(headerOnly, "x,y\n");
+            expectLoaderError(headerOnly, "at least one point",
+                    "dataset loader rejects header-only file");
+
+            emptyFile = File.createTempFile("kmeans-empty", ".csv");
+            write(emptyFile, "\n# only comment\n\n");
+            expectLoaderError(emptyFile, "at least one point",
+                    "dataset loader rejects empty or comment-only file");
+
+            badFirstNaN = File.createTempFile("kmeans-first-nan", ".csv");
+            write(badFirstNaN, "1,NaN\n2,3\n");
+            expectLoaderError(badFirstNaN, "line 1",
+                    "dataset loader rejects malformed first row 1,NaN");
+
+            badFirstQuestion = File.createTempFile("kmeans-first-q", ".csv");
+            write(badFirstQuestion, "1,?\n2,3\n");
+            expectLoaderError(badFirstQuestion, "line 1",
+                    "dataset loader rejects malformed first row 1,?");
+
+            badFirstEmptyField = File.createTempFile("kmeans-first-empty", ".csv");
+            write(badFirstEmptyField, "1,,3\n4,5,6\n");
+            expectLoaderError(badFirstEmptyField, "line 1",
+                    "dataset loader rejects malformed first row 1,,3");
+
+            badFirstMixed = File.createTempFile("kmeans-first-mixed", ".csv");
+            write(badFirstMixed, "1,abc\n2,3\n");
+            expectLoaderError(badFirstMixed, "line 1",
+                    "dataset loader rejects mixed numeric/text first row 1,abc");
+
+            badFirstInfinity = File.createTempFile("kmeans-first-inf", ".csv");
+            write(badFirstInfinity, "Infinity,2\n3,4\n");
+            expectLoaderError(badFirstInfinity, "line 1",
+                    "dataset loader rejects non-finite first row Infinity,2");
+
+            badLaterAlpha = File.createTempFile("kmeans-later-alpha", ".csv");
+            write(badLaterAlpha, "1,2\n3,abc\n");
+            expectLoaderError(badLaterAlpha, "line 2",
+                    "dataset loader rejects non-numeric token abc on later row");
+
+            badLaterQuestion = File.createTempFile("kmeans-later-q", ".csv");
+            write(badLaterQuestion, "1,2\n3,?\n");
+            expectLoaderError(badLaterQuestion, "line 2",
+                    "dataset loader rejects missing-value token ? on later row");
+
+            badLaterEmptyField = File.createTempFile("kmeans-later-empty", ".csv");
+            write(badLaterEmptyField, "1,2,3\n1,,2\n");
+            expectLoaderError(badLaterEmptyField, "line 2",
+                    "dataset loader rejects empty field 1,,2 on later row");
+
+            badLaterNaN = File.createTempFile("kmeans-later-nan", ".csv");
+            write(badLaterNaN, "1,2\n3,NaN\n");
+            expectLoaderError(badLaterNaN, "line 2",
+                    "dataset loader rejects NaN on later row");
+
+            badLaterInfinity = File.createTempFile("kmeans-later-inf", ".csv");
+            write(badLaterInfinity, "1,2\n-Infinity,4\n");
+            expectLoaderError(badLaterInfinity, "line 2",
+                    "dataset loader rejects Infinity on later row");
+
+            badDimensions = File.createTempFile("kmeans-dims", ".csv");
+            write(badDimensions, "1,2,3\n4,5\n");
+            expectLoaderError(badDimensions, "dimension",
+                    "dataset loader rejects inconsistent row dimensions");
+
+            expect(NullPointerException.class, new Runnable() {
+                public void run() {
+                    try {
+                        new DatasetLoader().load((String) null);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+            }, "dataset loader rejects null String path");
+
+            expect(NullPointerException.class, new Runnable() {
+                public void run() {
+                    try {
+                        new DatasetLoader().load((File) null);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+            }, "dataset loader rejects null File");
+        } catch (IOException ex) {
+            check(false, "expanded dataset loader tests could not be prepared: " + ex.getMessage());
+        } finally {
+            deleteQuietly(whitespace);
+            deleteQuietly(semicolon);
+            deleteQuietly(commentsAndBlanks);
+            deleteQuietly(headerAndData);
+            deleteQuietly(headerOnly);
+            deleteQuietly(emptyFile);
+            deleteQuietly(badFirstNaN);
+            deleteQuietly(badFirstQuestion);
+            deleteQuietly(badFirstEmptyField);
+            deleteQuietly(badFirstMixed);
+            deleteQuietly(badFirstInfinity);
+            deleteQuietly(badLaterAlpha);
+            deleteQuietly(badLaterQuestion);
+            deleteQuietly(badLaterEmptyField);
+            deleteQuietly(badLaterNaN);
+            deleteQuietly(badLaterInfinity);
+            deleteQuietly(badDimensions);
+        }
+    }
+
+    private static void testConfigConstructorAndResultDimensionValidation() {
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansConfig(2, 10, Double.POSITIVE_INFINITY, 1L);
+            }
+        }, "KMeansConfig rejects positive infinity tolerance");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansConfig(2, 10, Double.NEGATIVE_INFINITY, 1L);
+            }
+        }, "KMeansConfig rejects negative infinity tolerance");
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansConfig(2, 10, 1e-6, 1L, -1);
+            }
+        }, "KMeansConfig rejects negative parallel threshold");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                new SequentialKMeans(null);
+            }
+        }, "SequentialKMeans rejects null config");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                new ParallelKMeans(null);
+            }
+        }, "ParallelKMeans rejects null config");
+        expect(NullPointerException.class, new Runnable() {
+            public void run() {
+                new ParallelKMeans(new KMeansConfig(2, 10, 1e-6, 1L), null);
+            }
+        }, "ParallelKMeans rejects null caller-supplied ForkJoinPool");
+
+        final Centroid[] mismatched = {
+                new Centroid(new double[] {0.0, 0.0}),
+                new Centroid(new double[] {1.0, 2.0, 3.0})
+        };
+        expect(IllegalArgumentException.class, new Runnable() {
+            public void run() {
+                new KMeansResult(mismatched, new int[] {0, 1}, 1, true, 0.0, 0);
+            }
+        }, "KMeansResult rejects centroids with inconsistent dimensions");
+    }
+
+    private static void expectLoaderError(File file, String expectedSubstring, String message)
+            throws IOException {
+        try {
+            new DatasetLoader().load(file);
+            check(false, message + " (no exception)");
+        } catch (IllegalArgumentException ex) {
+            check(ex.getMessage() != null && ex.getMessage().indexOf(expectedSubstring) >= 0,
+                    message + " (got: " + ex.getMessage() + ")");
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            file.delete();
+        }
     }
 
     private static void write(File file, String contents) throws IOException {

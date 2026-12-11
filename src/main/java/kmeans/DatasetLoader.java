@@ -63,22 +63,29 @@ public final class DatasetLoader {
             }
             String[] tokens = split(trimmed, separator);
             double[] coordinates = new double[tokens.length];
-            boolean numeric = true;
+            int firstErrorIndex = -1;
+            String firstErrorMessage = null;
             for (int i = 0; i < tokens.length; i++) {
                 try {
                     coordinates[i] = finiteNumber(tokens[i]);
                 } catch (IllegalArgumentException ex) {
-                    numeric = false;
+                    if (firstErrorIndex == -1) {
+                        firstErrorIndex = i;
+                        firstErrorMessage = ex.getMessage();
+                    }
                     if (!headerStillPossible) {
                         throw new IllegalArgumentException(
                                 "line " + lineNumber + ": " + ex.getMessage());
                     }
-                    break;
                 }
             }
-            if (!numeric) {
-                headerStillPossible = false;
-                continue;
+            if (firstErrorIndex != -1) {
+                if (headerStillPossible && isHeaderRow(tokens)) {
+                    headerStillPossible = false;
+                    continue;
+                }
+                throw new IllegalArgumentException(
+                        "line " + lineNumber + ": " + firstErrorMessage);
             }
             headerStillPossible = false;
             if (coordinates.length == 0) {
@@ -130,5 +137,28 @@ public final class DatasetLoader {
             throw new IllegalArgumentException("value '" + token + "' must be finite");
         }
         return value;
+    }
+
+    /**
+     * Returns {@code true} only when every token looks like a text column label
+     * rather than a missing value, empty field, or numeric/non-finite token.
+     */
+    private static boolean isHeaderRow(String[] tokens) {
+        if (tokens.length == 0) {
+            return false;
+        }
+        for (int i = 0; i < tokens.length; i++) {
+            String token = tokens[i] == null ? "" : tokens[i].trim();
+            if (token.isEmpty() || "?".equals(token)) {
+                return false;
+            }
+            try {
+                Double.parseDouble(token);
+                return false;
+            } catch (NumberFormatException expectedForHeaderText) {
+                // Non-numeric header label token.
+            }
+        }
+        return true;
     }
 }

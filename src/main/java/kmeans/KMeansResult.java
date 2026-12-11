@@ -50,9 +50,17 @@ public final class KMeansResult {
                     "emptyClusterUpdates must be >= 0, got " + emptyClusterUpdates);
         }
         this.centroids = new Centroid[centroids.length];
+        int dimensions = -1;
         for (int c = 0; c < centroids.length; c++) {
             if (centroids[c] == null) {
                 throw new NullPointerException("centroid " + c + " must not be null");
+            }
+            if (dimensions == -1) {
+                dimensions = centroids[c].getDimensions();
+            } else if (centroids[c].getDimensions() != dimensions) {
+                throw new IllegalArgumentException(
+                        "centroid " + c + " has dimension " + centroids[c].getDimensions()
+                                + " but expected " + dimensions);
             }
             this.centroids[c] = centroids[c];
         }

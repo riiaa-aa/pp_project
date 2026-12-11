@@ -1,7 +1,12 @@
 
 package kmeans;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public class ParallelKMeansSelfCheck {
 
@@ -24,6 +29,10 @@ public class ParallelKMeansSelfCheck {
         testMaxIterationsOneAndClosingAssignment();
         testEmptyInputAndNullElements();
         testPoolLifecycleAndSharedPool();
+        testDuplicateAndIdenticalPoints();
+        testHighDimensionalEquivalence();
+        testLargeCoordinatesAndSumOverflow();
+        testConcurrentFitsAndActiveCloseLifecycle();
 
         System.out.println("\n==============================");
         System.out.println("PASSED: " + passed);
@@ -482,6 +491,258 @@ public class ParallelKMeansSelfCheck {
         } finally {
             sharedPool.shutdown();
         }
+    }
+
+    private static void testDuplicateAndIdenticalPoints() {
+        Point[] duplicates = points(new double[][] {
+            {1, 1}, {1, 1}, {5, 5}, {5, 5}, {9, 9}, {9, 9}
+        });
+        Centroid[] dupInitial = {
+            new Centroid(new double[] {1, 1}),
+            new Centroid(new double[] {5, 5}),
+            new Centroid(new double[] {9, 9})
+        };
+        KMeansConfig dupConfig = new KMeansConfig(3, 20, 1e-9, 1L, 2);
+        KMeansResult seqDup = new SequentialKMeans(dupConfig).fit(duplicates, dupInitial);
+        KMeansResult parDup = new ParallelKMeans(dupConfig).fit(duplicates, dupInitial);
+
+        check(
+            sameAssignments(seqDup.getAssignments(), parDup.getAssignments())
+            && sameCentroids(seqDup.getCentroids(), parDup.getCentroids())
+            && seqDup.getIterations() == parDup.getIterations()
+            && seqDup.isConverged() == parDup.isConverged()
+            && Math.abs(seqDup.getSse() - parDup.getSse()) < 1e-9
+            && Math.abs(parDup.getSse()) < 1e-9,
+            "Duplicate points: Parallel matches Sequential with SSE 0"
+        );
+
+        double[][] identicalRows = new double[10][3];
+        for (int i = 0; i < identicalRows.length; i++) {
+            identicalRows[i][0] = 4.0;
+            identicalRows[i][1] = 4.0;
+            identicalRows[i][2] = 4.0;
+        }
+        Point[] identical = points(identicalRows);
+        KMeansConfig identicalConfig = new KMeansConfig(4, 10, 1e-9, 5L, 2);
+        KMeansResult seqIdent = new SequentialKMeans(identicalConfig).fit(identical);
+        KMeansResult parIdent = new ParallelKMeans(identicalConfig).fit(identical);
+
+        boolean allClusterZero = true;
+        for (int label : parIdent.getAssignments()) {
+            if (label != 0) {
+                allClusterZero = false;
+                break;
+            }
+        }
+        check(
+            allClusterZero
+            && sameAssignments(seqIdent.getAssignments(), parIdent.getAssignments())
+            && sameCentroids(seqIdent.getCentroids(), parIdent.getCentroids())
+            && seqIdent.getEmptyClusterUpdates() == parIdent.getEmptyClusterUpdates()
+            && parIdent.getEmptyClusterUpdates() >= 3
+            && Math.abs(parIdent.getSse()) < 1e-9,
+            "All-identical points with K > 1: ties go to cluster 0 and empty clusters match Sequential"
+        );
+    }
+
+    private static void testHighDimensionalEquivalence() {
+        int n = 120;
+        int dimensions = 6;
+        int k = 4;
+        double[][] raw = new double[n][dimensions];
+        for (int i = 0; i < n; i++) {
+            int group = i % k;
+            double base = group * 25.0;
+            for (int d = 0; d < dimensions; d++) {
+                raw[i][d] = base + ((i / k + d) % 5) * 0.5;
+            }
+        }
+        Point[] data = points(raw);
+        KMeansConfig config = new KMeansConfig(k, 50, 1e-9, 17L, 15);
+
+        KMeansResult seq = new SequentialKMeans(config).fit(data);
+        KMeansResult par = new ParallelKMeans(config).fit(data);
+
+        double sseTol = Math.max(1e-8, 1e-10 * Math.max(seq.getSse(), par.getSse()));
+        check(
+            par.getCentroids()[0].getDimensions() == dimensions
+            && sameAssignments(seq.getAssignments(), par.getAssignments())
+            && sameCentroids(seq.getCentroids(), par.getCentroids())
+            && seq.getIterations() == par.getIterations()
+            && seq.isConverged() == par.isConverged()
+            && Math.abs(seq.getSse() - par.getSse()) <= sseTol,
+            "6D dataset: Parallel matches Sequential centroids, assignments, iterations, and SSE"
+        );
+    }
+
+    private static void testLargeCoordinatesAndSumOverflow() {
+        Point[] largeFinite = points(new double[][] {
+            {1e100, 0.0}, {1e100, 2e100},
+            {5e100, 0.0}, {5e100, 2e100}
+        });
+        Centroid[] initial = {
+            new Centroid(new double[] {1e100, 0.0}),
+            new Centroid(new double[] {5e100, 0.0})
+        };
+        KMeansConfig largeConfig = new KMeansConfig(2, 20, 1e-6, 1L, 1);
+        KMeansResult seqLarge = new SequentialKMeans(largeConfig).fit(largeFinite, initial);
+        KMeansResult parLarge = new ParallelKMeans(largeConfig).fit(largeFinite, initial);
+
+        double sseTol = Math.max(1e-8, 1e-10 * Math.max(seqLarge.getSse(), parLarge.getSse()));
+        check(
+            sameAssignments(seqLarge.getAssignments(), parLarge.getAssignments())
+            && Math.abs(seqLarge.getSse() - parLarge.getSse()) <= sseTol,
+            "Large finite coordinates (1e100): Parallel matches Sequential assignments and SSE"
+        );
+
+        Point[] overflowData = points(new double[][] {{1e308, 0.0}, {1e308, 0.0}});
+        boolean parRejectedOverflow = false;
+        try {
+            new ParallelKMeans(new KMeansConfig(1, 5, 1e-6, 1L, 1)).fit(overflowData);
+        } catch (IllegalArgumentException ex) {
+            parRejectedOverflow = true;
+        }
+        check(parRejectedOverflow,
+            "ParallelKMeans rejects coordinate sum overflow to Infinity cleanly");
+    }
+
+    private static void testConcurrentFitsAndActiveCloseLifecycle() {
+        Point[] data = points(new double[][] {
+            {0, 0}, {0, 2}, {2, 0}, {2, 2},
+            {20, 20}, {20, 22}, {22, 20}, {22, 22}
+        });
+        Centroid[] initial = {
+            new Centroid(new double[] {0, 0}),
+            new Centroid(new double[] {20, 20})
+        };
+        KMeansConfig config = new KMeansConfig(2, 30, 1e-9, 1L, 2);
+        final KMeansResult expected = new SequentialKMeans(config).fit(data, initial);
+
+        final int threads = 4;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        final ParallelKMeans sharedRunner = new ParallelKMeans(config);
+        try {
+            final CountDownLatch ready = new CountDownLatch(threads);
+            final CountDownLatch startGate = new CountDownLatch(1);
+            final CountDownLatch done = new CountDownLatch(threads);
+            final AtomicReferenceArray<KMeansResult> results =
+                    new AtomicReferenceArray<KMeansResult>(threads);
+            final AtomicReferenceArray<Throwable> errors =
+                    new AtomicReferenceArray<Throwable>(threads);
+
+            for (int t = 0; t < threads; t++) {
+                final int slot = t;
+                executor.submit(new Runnable() {
+                    public void run() {
+                        ready.countDown();
+                        try {
+                            startGate.await();
+                            results.set(slot, sharedRunner.fit(data, initial));
+                        } catch (Throwable ex) {
+                            errors.set(slot, ex);
+                        } finally {
+                            done.countDown();
+                        }
+                    }
+                });
+            }
+
+            boolean allReady = ready.await(5, TimeUnit.SECONDS);
+            startGate.countDown();
+            boolean allDone = done.await(10, TimeUnit.SECONDS);
+
+            boolean allMatched = allReady && allDone;
+            for (int t = 0; t < threads; t++) {
+                if (errors.get(t) != null || results.get(t) == null) {
+                    allMatched = false;
+                    break;
+                }
+                KMeansResult r = results.get(t);
+                if (!sameAssignments(expected.getAssignments(), r.getAssignments())
+                        || !sameCentroids(expected.getCentroids(), r.getCentroids())
+                        || Math.abs(expected.getSse() - r.getSse()) > 1e-9) {
+                    allMatched = false;
+                    break;
+                }
+            }
+            check(allMatched,
+                "Concurrent fit() calls on one ParallelKMeans instance produce identical valid results");
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            check(false, "Concurrent fit() test interrupted");
+        } finally {
+            sharedRunner.close();
+            executor.shutdownNow();
+        }
+
+        // Test closing an owned pool while a fit() is actively executing
+        double[][] largeRaw = new double[150_000][6];
+        for (int i = 0; i < largeRaw.length; i++) {
+            int cluster = i % 6;
+            for (int d = 0; d < 6; d++) {
+                largeRaw[i][d] = cluster * 50.0 + ((i + d) % 11);
+            }
+        }
+        final Point[] largeData = points(largeRaw);
+        KMeansConfig activeConfig = new KMeansConfig(6, 25, 1e-9, 13L, 2000);
+        final ParallelKMeans ownedActive = new ParallelKMeans(activeConfig);
+        final CountDownLatch fitStarted = new CountDownLatch(1);
+        final KMeansResult[] activeResult = new KMeansResult[1];
+        final Throwable[] activeError = new Throwable[1];
+
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                fitStarted.countDown();
+                try {
+                    activeResult[0] = ownedActive.fit(largeData);
+                } catch (Throwable ex) {
+                    activeError[0] = ex;
+                }
+            }
+        });
+        worker.start();
+        boolean observedInParallelAssign = false;
+        try {
+            fitStarted.await(5, TimeUnit.SECONDS);
+            // Wait until worker is inside parallelAssign (guaranteed after activeFits++)
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (worker.isAlive() && System.nanoTime() < deadline) {
+                for (StackTraceElement frame : worker.getStackTrace()) {
+                    if ("kmeans.ParallelKMeans".equals(frame.getClassName())
+                            && "parallelAssign".equals(frame.getMethodName())) {
+                        observedInParallelAssign = true;
+                        break;
+                    }
+                }
+                if (observedInParallelAssign) {
+                    break;
+                }
+                Thread.yield();
+            }
+            ownedActive.close();
+            worker.join(20_000);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            check(false, "Active-fit close test interrupted");
+            ownedActive.close();
+            return;
+        }
+
+        boolean postCloseRejected = false;
+        try {
+            ownedActive.fit(data);
+        } catch (IllegalStateException ex) {
+            postCloseRejected = true;
+        }
+        check(
+            observedInParallelAssign
+            && !worker.isAlive()
+            && activeError[0] == null
+            && activeResult[0] != null
+            && activeResult[0].getAssignments().length == largeData.length
+            && postCloseRejected,
+            "close() during active parallelAssign() lets in-flight fit finish before rejecting subsequent calls"
+        );
     }
 
     private static Point[] points(double[][] values) {
