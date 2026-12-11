@@ -99,14 +99,38 @@ final class KMeansSupport {
             double[][] sums,
             int[] counts,
             int expectedPointCount) {
+        return applyClusterUpdates(centroids, sums, null, counts, expectedPointCount);
+    }
+
+    /**
+     * Updates {@code centroids} in place from a flat {@code k * dimensions}
+     * sums buffer without allocating intermediate per-cluster arrays.
+     */
+    static UpdateStats updateCentroids(
+            Centroid[] centroids,
+            double[] flatSums,
+            int[] counts,
+            int expectedPointCount) {
+        return applyClusterUpdates(centroids, null, flatSums, counts, expectedPointCount);
+    }
+
+    private static UpdateStats applyClusterUpdates(
+            Centroid[] centroids,
+            double[][] matrixSums,
+            double[] flatSums,
+            int[] counts,
+            int expectedPointCount) {
+        int dimensions = centroids[0].getDimensions();
         int emptyClusters = 0;
         double maxMovement = 0.0;
         int assigned = 0;
         for (int c = 0; c < centroids.length; c++) {
             int count = counts[c];
             assigned += count;
-            Cluster.Recalculation recalculation =
-                    new Cluster(c, centroids[c]).recalculateFromSums(sums[c], count);
+            Cluster cluster = new Cluster(c, centroids[c]);
+            Cluster.Recalculation recalculation = matrixSums != null
+                    ? cluster.recalculateFromSums(matrixSums[c], count)
+                    : cluster.recalculateFromSumsSlice(flatSums, c * dimensions, count);
             centroids[c] = recalculation.getCentroid();
             if (recalculation.isEmpty()) {
                 emptyClusters++;

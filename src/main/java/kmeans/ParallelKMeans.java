@@ -1,6 +1,7 @@
 
 package kmeans;
 
+import java.util.Arrays;
 import java.util.concurrent.ForkJoinPool;
 
 
@@ -61,10 +62,7 @@ public final class ParallelKMeans implements KMeans, AutoCloseable {
                 : KMeansSupport.copyCentroids(suppliedCentroids, k, dimensions);
 
         int[] assignments = new int[data.length];
-
-        for (int i = 0; i < assignments.length; i++) {
-            assignments[i] = -1;
-        }
+        Arrays.fill(assignments, -1);
 
         int iterations = 0;
         boolean converged = false;
@@ -72,6 +70,7 @@ public final class ParallelKMeans implements KMeans, AutoCloseable {
 
         int maxIterations = config.getMaxIterations();
         double tolerance = config.getTolerance();
+        double sse;
 
         synchronized (poolLock) {
             if (closed) {
@@ -101,7 +100,7 @@ public final class ParallelKMeans implements KMeans, AutoCloseable {
                 }
             }
 
-            parallelAssignFinal(data, centroids, assignments);
+            sse = parallelAssignFinalAndSse(data, centroids, assignments);
         } finally {
             boolean shouldShutdown = false;
             synchronized (poolLock) {
@@ -114,8 +113,6 @@ public final class ParallelKMeans implements KMeans, AutoCloseable {
                 pool.shutdown();
             }
         }
-
-        double sse = KMeansSupport.sumOfSquaredErrors(data, centroids, assignments);
 
         return new KMeansResult(
                 centroids,
@@ -143,20 +140,21 @@ public final class ParallelKMeans implements KMeans, AutoCloseable {
         return pool.invoke(task);
     }
 
-    private void parallelAssignFinal(
+    private double parallelAssignFinalAndSse(
             Point[] data,
             Centroid[] centroids,
             int[] assignments) {
 
-        KMeansAssignTask.FinalAssignTask task = new KMeansAssignTask.FinalAssignTask(
-                data,
-                centroids,
-                assignments,
-                0,
-                data.length,
-                config.getParallelThreshold());
+        KMeansAssignTask.FinalAssignSseTask task =
+                new KMeansAssignTask.FinalAssignSseTask(
+                        data,
+                        centroids,
+                        assignments,
+                        0,
+                        data.length,
+                        config.getParallelThreshold());
 
-        pool.invoke(task);
+        return pool.invoke(task);
     }
 
     /**

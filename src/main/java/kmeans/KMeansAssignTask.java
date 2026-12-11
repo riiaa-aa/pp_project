@@ -1,7 +1,6 @@
 
 package kmeans;
 
-import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.RecursiveTask;
 
 
@@ -33,45 +32,46 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
 
     @Override
     protected PartialResult compute() {
+        int curStart = start;
+        KMeansAssignTask[] pendingLeft = null;
+        int depth = 0;
 
-        int length = end - start;
-
-        if (length <= threshold) {
-            return computeDirectly();
+        while (end - curStart > threshold) {
+            int middle = curStart + (end - curStart) / 2;
+            KMeansAssignTask leftTask = new KMeansAssignTask(
+                    data, centroids, assignments,
+                    curStart, middle, threshold);
+            leftTask.fork();
+            if (pendingLeft == null) {
+                pendingLeft = new KMeansAssignTask[32];
+            }
+            pendingLeft[depth++] = leftTask;
+            curStart = middle;
         }
 
-        int middle = start + length / 2;
-
-        KMeansAssignTask leftTask = new KMeansAssignTask(
-                data, centroids, assignments,
-                start, middle, threshold);
-
-        KMeansAssignTask rightTask = new KMeansAssignTask(
-                data, centroids, assignments,
-                middle, end, threshold);
-
-        leftTask.fork();
-        PartialResult rightResult = rightTask.compute();
-        PartialResult leftResult = leftTask.join();
-
-        leftResult.combine(rightResult);
-
-        return leftResult;
+        PartialResult result = computeDirectly(curStart, end);
+        for (int i = depth - 1; i >= 0; i--) {
+            PartialResult leftResult = pendingLeft[i].join();
+            leftResult.combine(result);
+            result = leftResult;
+        }
+        return result;
     }
 
-    private PartialResult computeDirectly() {
+    private PartialResult computeDirectly(int rangeStart, int rangeEnd) {
 
         int k = centroids.length;
         int dimensions = centroids[0].getDimensions();
 
-        double[][] sums = new double[k][dimensions];
+        double[] sums = new double[k * dimensions];
         int[] counts = new int[k];
 
         boolean assignmentChanged = false;
 
-        for (int i = start; i < end; i++) {
+        for (int i = rangeStart; i < rangeEnd; i++) {
 
-            int clusterIndex = data[i].nearestCentroid(centroids);
+            Point point = data[i];
+            int clusterIndex = point.nearestCentroid(centroids);
 
             if (assignments[i] != clusterIndex) {
                 assignmentChanged = true;
@@ -80,23 +80,23 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
 
             counts[clusterIndex]++;
 
+            int base = clusterIndex * dimensions;
             for (int d = 0; d < dimensions; d++) {
-                sums[clusterIndex][d] += data[i].getCoordinate(d);
+                sums[base + d] += point.getCoordinate(d);
             }
         }
 
         return new PartialResult(sums, counts, assignmentChanged);
     }
 
-  
     static final class PartialResult {
 
-        final double[][] sums;
+        final double[] sums;
         final int[] counts;
         boolean assignmentChanged;
 
         PartialResult(
-                double[][] sums,
+                double[] sums,
                 int[] counts,
                 boolean assignmentChanged) {
 
@@ -105,28 +105,23 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
             this.assignmentChanged = assignmentChanged;
         }
 
-       
-    void combine(PartialResult other) {
-
-    for (int c = 0; c < counts.length; c++) {
-
-        counts[c] += other.counts[c];
-
-        for (int d = 0; d < sums[c].length; d++) {
-            sums[c][d] += other.sums[c][d];
+        void combine(PartialResult other) {
+            for (int c = 0; c < counts.length; c++) {
+                counts[c] += other.counts[c];
+            }
+            for (int i = 0; i < sums.length; i++) {
+                sums[i] += other.sums[i];
+            }
+            assignmentChanged =
+                    assignmentChanged || other.assignmentChanged;
         }
     }
 
-    assignmentChanged =
-            assignmentChanged || other.assignmentChanged;
-}
-}
-
     /**
-     * Fork/Join task for the closing assignment pass when only cluster labels
-     * need to be refreshed and coordinate sums/counts are not needed.
+     * Fork/Join task for the closing assignment pass that assigns each point to
+     * its nearest final centroid and reduces the total SSE in parallel.
      */
-    static final class FinalAssignTask extends RecursiveAction {
+    static final class FinalAssignSseTask extends RecursiveTask<Double> {
 
         private final Point[] data;
         private final Centroid[] centroids;
@@ -135,7 +130,7 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
         private final int end;
         private final int threshold;
 
-        FinalAssignTask(
+        FinalAssignSseTask(
                 Point[] data,
                 Centroid[] centroids,
                 int[] assignments,
@@ -151,20 +146,49 @@ final class KMeansAssignTask extends RecursiveTask<KMeansAssignTask.PartialResul
         }
 
         @Override
-        protected void compute() {
-            int length = end - start;
-            if (length <= threshold) {
-                for (int i = start; i < end; i++) {
-                    assignments[i] = data[i].nearestCentroid(centroids);
+        protected Double compute() {
+            int curStart = start;
+            FinalAssignSseTask[] pendingLeft = null;
+            int depth = 0;
+
+            while (end - curStart > threshold) {
+                int middle = curStart + (end - curStart) / 2;
+                FinalAssignSseTask leftTask = new FinalAssignSseTask(
+                        data, centroids, assignments, curStart, middle, threshold);
+                leftTask.fork();
+                if (pendingLeft == null) {
+                    pendingLeft = new FinalAssignSseTask[32];
                 }
-                return;
+                pendingLeft[depth++] = leftTask;
+                curStart = middle;
             }
-            int middle = start + length / 2;
-            invokeAll(
-                    new FinalAssignTask(
-                            data, centroids, assignments, start, middle, threshold),
-                    new FinalAssignTask(
-                            data, centroids, assignments, middle, end, threshold));
+
+            double totalSse = computeDirectly(curStart, end);
+            for (int i = depth - 1; i >= 0; i--) {
+                totalSse = pendingLeft[i].join() + totalSse;
+            }
+            return totalSse;
+        }
+
+        private double computeDirectly(int rangeStart, int rangeEnd) {
+            double localSse = 0.0;
+            for (int i = rangeStart; i < rangeEnd; i++) {
+                Point point = data[i];
+                int bestIndex = 0;
+                double bestDistance = point.squaredDistanceTo(centroids[0].asPoint());
+                for (int c = 1; c < centroids.length; c++) {
+                    double distance = point.squaredDistanceTo(centroids[c].asPoint());
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        bestIndex = c;
+                    }
+                }
+                if (assignments[i] != bestIndex) {
+                    assignments[i] = bestIndex;
+                }
+                localSse += bestDistance;
+            }
+            return localSse;
         }
     }
 }
