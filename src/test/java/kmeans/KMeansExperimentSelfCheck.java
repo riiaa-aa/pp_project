@@ -29,6 +29,7 @@ public final class KMeansExperimentSelfCheck {
         testUnknownOptions();
         testHelpOutput();
         testResultFormatting();
+        testInitOption();
 
         System.out.println();
         System.out.println("==============================");
@@ -330,6 +331,59 @@ public final class KMeansExperimentSelfCheck {
                 "formatted report contains empty cluster 1 count and retained coordinates");
         check(report.contains("Cluster 2 (3 points): [10.000000, 11.000000, 12.000000]"),
                 "formatted report contains cluster 2 count and coordinates");
+    }
+
+    private static void testInitOption() {
+        File csv = null;
+        try {
+            csv = writeTempDataset(
+                    "0,0\n0,1\n1,0\n1,1\n20,20\n20,21\n21,20\n21,21\n");
+
+            KMeansExperiment.ExperimentOptions defaultOpts =
+                    KMeansExperiment.parseArgs(new String[] {"--data", csv.getAbsolutePath()});
+            check(defaultOpts.getConfig().getInitMethod() == KMeansConfig.InitMethod.RANDOM,
+                    "omitting --init defaults to RANDOM");
+
+            CliRun randomRun = runCli(new String[] {
+                    "--data", csv.getAbsolutePath(),
+                    "--mode", "sequential",
+                    "--init", "random",
+                    "--k", "2",
+                    "--seed", "42"
+            });
+            check(randomRun.exitCode == 0 && randomRun.out.contains("random (Fisher-Yates)"),
+                    "--init random runs cleanly and reports random initialization");
+
+            CliRun kppRun = runCli(new String[] {
+                    "--data", csv.getAbsolutePath(),
+                    "--mode", "parallel",
+                    "--init", "kmeans++",
+                    "--k", "2",
+                    "--seed", "42",
+                    "--threshold", "2"
+            });
+            check(kppRun.exitCode == 0 && kppRun.out.contains("kmeans++ (K-Means++)"),
+                    "--init kmeans++ runs cleanly in parallel mode and reports K-Means++");
+
+            CliRun badInit = runCli(new String[] {
+                    "--data", csv.getAbsolutePath(), "--init", "unknown"
+            });
+            check(badInit.exitCode != 0 && badInit.err.contains("invalid init method"),
+                    "invalid --init value returns non-zero exit code with clear message");
+
+            CliRun missingInitVal = runCli(new String[] {
+                    "--data", csv.getAbsolutePath(), "--init"
+            });
+            check(missingInitVal.exitCode != 0 && missingInitVal.err.contains("missing value"),
+                    "missing --init value returns non-zero exit code");
+
+            CliRun helpRun = runCli(new String[] {"--help"});
+            check(helpRun.out.contains("--init"), "--help documents --init option");
+        } catch (IOException ex) {
+            check(false, "failed to prepare --init test dataset: " + ex.getMessage());
+        } finally {
+            deleteQuietly(csv);
+        }
     }
 
     private static CliRun runCli(String[] args) {

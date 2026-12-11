@@ -10,6 +10,7 @@ import java.util.Locale;
 public final class KMeansExperiment {
 
     static final Mode DEFAULT_MODE = Mode.SEQUENTIAL;
+    static final KMeansConfig.InitMethod DEFAULT_INIT_METHOD = KMeansConfig.InitMethod.RANDOM;
     static final int DEFAULT_K = 3;
     static final int DEFAULT_MAX_ITERATIONS = 100;
     static final double DEFAULT_TOLERANCE = 1e-6;
@@ -45,6 +46,16 @@ public final class KMeansExperiment {
             }
             ExperimentOutcome outcome = runExperiment(options);
             out.print(formatReport(outcome));
+            if (options.getPlotPath() != null) {
+                String plotTitle = options.getMode().displayName()
+                        + " (" + options.getDataPath() + ")";
+                ClusterVisualizer.savePng(
+                        outcome.getData(),
+                        outcome.getResult(),
+                        plotTitle,
+                        options.getPlotPath());
+                out.println("Plot saved        : " + options.getPlotPath());
+            }
             return 0;
         } catch (IllegalArgumentException | NullPointerException | IOException ex) {
             err.println("Error: " + ex.getMessage());
@@ -62,11 +73,13 @@ public final class KMeansExperiment {
 
         String dataPath = null;
         Mode mode = DEFAULT_MODE;
+        KMeansConfig.InitMethod initMethod = DEFAULT_INIT_METHOD;
         int k = DEFAULT_K;
         int maxIterations = DEFAULT_MAX_ITERATIONS;
         double tolerance = DEFAULT_TOLERANCE;
         long seed = DEFAULT_SEED;
         int threshold = DEFAULT_THRESHOLD;
+        String plotPath = null;
         boolean help = false;
 
         for (int i = 0; i < args.length; i++) {
@@ -87,6 +100,9 @@ public final class KMeansExperiment {
                 case "--mode":
                     mode = parseMode(nextValue(args, ++i, "--mode"));
                     break;
+                case "--init":
+                    initMethod = parseInitMethod(nextValue(args, ++i, "--init"));
+                    break;
                 case "--k":
                     k = parseInt(nextValue(args, ++i, "--k"), "--k");
                     break;
@@ -103,6 +119,12 @@ public final class KMeansExperiment {
                 case "--threshold":
                     threshold = parseInt(nextValue(args, ++i, "--threshold"), "--threshold");
                     break;
+                case "--plot":
+                    plotPath = nextValue(args, ++i, "--plot");
+                    if (plotPath.trim().isEmpty()) {
+                        throw new IllegalArgumentException("missing value for option --plot");
+                    }
+                    break;
                 default:
                     throw new IllegalArgumentException("unknown option: " + arg);
             }
@@ -115,8 +137,9 @@ public final class KMeansExperiment {
             throw new IllegalArgumentException("missing required option --data <path>");
         }
 
-        KMeansConfig config = new KMeansConfig(k, maxIterations, tolerance, seed, threshold);
-        return new ExperimentOptions(dataPath, mode, config, false);
+        KMeansConfig config = new KMeansConfig(
+                k, maxIterations, tolerance, seed, threshold, initMethod);
+        return new ExperimentOptions(dataPath, mode, config, plotPath, false);
     }
 
     /** Loads the dataset, runs the configured algorithm, and times {@code fit(data)}. */
@@ -149,7 +172,7 @@ public final class KMeansExperiment {
         }
 
         return new ExperimentOutcome(
-                options, data.length, dimensions, elapsedNanos, result);
+                options, data, data.length, dimensions, elapsedNanos, result);
     }
 
     /** Formats all configuration, timing, cluster, and centroid details for display. */
@@ -167,6 +190,8 @@ public final class KMeansExperiment {
         StringBuilder sb = new StringBuilder();
         sb.append("=== K-Means Experiment Results ===").append(System.lineSeparator());
         sb.append("Algorithm         : ").append(options.getMode().displayName())
+                .append(System.lineSeparator());
+        sb.append("Initialization    : ").append(formatInitMethod(config.getInitMethod()))
                 .append(System.lineSeparator());
         sb.append("Dataset           : ").append(options.getDataPath())
                 .append(System.lineSeparator());
@@ -208,6 +233,7 @@ public final class KMeansExperiment {
                 + "Options:" + nl
                 + "  --data <path>             Path to numeric dataset file (required)" + nl
                 + "  --mode <sequential|parallel>  Execution mode (default: sequential)" + nl
+                + "  --init <random|kmeans++>  Centroid initialization (default: random)" + nl
                 + "  --k <int>                 Number of clusters >= 1 (default: "
                 + DEFAULT_K + ")" + nl
                 + "  --max-iterations <int>    Maximum iterations >= 1 (default: "
@@ -218,6 +244,7 @@ public final class KMeansExperiment {
                 + DEFAULT_SEED + ")" + nl
                 + "  --threshold <int>         Fork/Join threshold >= 1 (default: "
                 + DEFAULT_THRESHOLD + ")" + nl
+                + "  --plot <output.png>       Optional PNG scatter plot output path" + nl
                 + "  --help                    Show this help message";
     }
 
@@ -238,6 +265,24 @@ public final class KMeansExperiment {
         }
         throw new IllegalArgumentException(
                 "invalid mode '" + value + "': expected 'sequential' or 'parallel'");
+    }
+
+    private static KMeansConfig.InitMethod parseInitMethod(String value) {
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if ("random".equals(normalized)) {
+            return KMeansConfig.InitMethod.RANDOM;
+        }
+        if ("kmeans++".equals(normalized)) {
+            return KMeansConfig.InitMethod.KMEANS_PLUS_PLUS;
+        }
+        throw new IllegalArgumentException(
+                "invalid init method '" + value + "': expected 'random' or 'kmeans++'");
+    }
+
+    private static String formatInitMethod(KMeansConfig.InitMethod initMethod) {
+        return initMethod == KMeansConfig.InitMethod.KMEANS_PLUS_PLUS
+                ? "kmeans++ (K-Means++)"
+                : "random (Fisher-Yates)";
     }
 
     private static int parseInt(String value, String optionName) {
@@ -306,18 +351,20 @@ public final class KMeansExperiment {
         private final String dataPath;
         private final Mode mode;
         private final KMeansConfig config;
+        private final String plotPath;
         private final boolean help;
 
         private ExperimentOptions(
-                String dataPath, Mode mode, KMeansConfig config, boolean help) {
+                String dataPath, Mode mode, KMeansConfig config, String plotPath, boolean help) {
             this.dataPath = dataPath;
             this.mode = mode;
             this.config = config;
+            this.plotPath = plotPath;
             this.help = help;
         }
 
         static ExperimentOptions helpRequested() {
-            return new ExperimentOptions(null, DEFAULT_MODE, null, true);
+            return new ExperimentOptions(null, DEFAULT_MODE, null, null, true);
         }
 
         String getDataPath() {
@@ -332,6 +379,10 @@ public final class KMeansExperiment {
             return config;
         }
 
+        String getPlotPath() {
+            return plotPath;
+        }
+
         boolean isHelp() {
             return help;
         }
@@ -339,6 +390,7 @@ public final class KMeansExperiment {
 
     static final class ExperimentOutcome {
         private final ExperimentOptions options;
+        private final Point[] data;
         private final int pointCount;
         private final int dimensions;
         private final long elapsedNanos;
@@ -350,7 +402,18 @@ public final class KMeansExperiment {
                 int dimensions,
                 long elapsedNanos,
                 KMeansResult result) {
+            this(options, null, pointCount, dimensions, elapsedNanos, result);
+        }
+
+        ExperimentOutcome(
+                ExperimentOptions options,
+                Point[] data,
+                int pointCount,
+                int dimensions,
+                long elapsedNanos,
+                KMeansResult result) {
             this.options = options;
+            this.data = data;
             this.pointCount = pointCount;
             this.dimensions = dimensions;
             this.elapsedNanos = elapsedNanos;
@@ -359,6 +422,10 @@ public final class KMeansExperiment {
 
         ExperimentOptions getOptions() {
             return options;
+        }
+
+        Point[] getData() {
+            return data;
         }
 
         int getPointCount() {

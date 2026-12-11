@@ -37,6 +37,7 @@ public class ParallelKMeansSelfCheck {
         testMultipleThresholdsLargeAndHighDim();
         testEdgeCasesFinalSseAcrossThresholds();
         testTieBreakingAndFlatSumsIndexing();
+        testKMeansPlusPlusCompatibility();
 
         System.out.println("\n==============================");
         System.out.println("PASSED: " + passed);
@@ -999,6 +1000,51 @@ public class ParallelKMeansSelfCheck {
             flatMatch,
             "Flat sums indexing (K=4, D=5) matches Sequential centroids, assignments, and SSE"
         );
+    }
+
+    private static void testKMeansPlusPlusCompatibility() {
+        Point[] data = points(new double[][] {
+            {0, 0}, {0, 1}, {1, 0}, {1, 1},
+            {30, 0}, {30, 1}, {31, 0}, {31, 1},
+            {60, 60}, {60, 61}, {61, 60}, {61, 61}
+        });
+        KMeansConfig config = new KMeansConfig(
+                3, 40, 1e-9, 19L, 2, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS);
+
+        SequentialKMeans sequential = new SequentialKMeans(config);
+        try (ParallelKMeans parallel = new ParallelKMeans(config)) {
+            Centroid[] seqInit = sequential.initialCentroids(data);
+            Centroid[] parInit = parallel.initialCentroids(data);
+            check(sameCentroids(seqInit, parInit),
+                    "K-Means++ initialCentroids match between Sequential and Parallel");
+
+            KMeansResult seqRes = sequential.fit(data);
+            KMeansResult parRes = parallel.fit(data);
+            check(
+                sameAssignments(seqRes.getAssignments(), parRes.getAssignments())
+                && sameCentroids(seqRes.getCentroids(), parRes.getCentroids())
+                && seqRes.getIterations() == parRes.getIterations()
+                && seqRes.isConverged() == parRes.isConverged()
+                && Math.abs(seqRes.getSse() - parRes.getSse()) < 1e-9,
+                "K-Means++ fit(data) matches identically between Sequential and Parallel"
+            );
+        }
+
+        Point[] identical = points(new double[][] {
+            {7, 7}, {7, 7}, {7, 7}, {7, 7}, {7, 7}
+        });
+        KMeansConfig identicalConfig = new KMeansConfig(
+                3, 10, 1e-9, 5L, 1, KMeansConfig.InitMethod.KMEANS_PLUS_PLUS);
+        KMeansResult seqIdent = new SequentialKMeans(identicalConfig).fit(identical);
+        try (ParallelKMeans parIdentRunner = new ParallelKMeans(identicalConfig)) {
+            KMeansResult parIdent = parIdentRunner.fit(identical);
+            check(
+                sameAssignments(seqIdent.getAssignments(), parIdent.getAssignments())
+                && sameCentroids(seqIdent.getCentroids(), parIdent.getCentroids())
+                && Math.abs(parIdent.getSse()) < 1e-9,
+                "K-Means++ on all-identical points matches between Sequential and Parallel"
+            );
+        }
     }
 
     private static Point[] points(double[][] values) {
